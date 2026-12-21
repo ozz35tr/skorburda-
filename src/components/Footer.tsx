@@ -2,9 +2,9 @@ export function Footer() {
   return (
     <footer className="mt-12 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0b0f12]">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-        <p>© {new Date().getFullYear()} Skorburda · Canlı futbol skorları</p>
+        <p>© {new Date().getFullYear()} Skorburda · Canlı futbol skorları ve puan durumları</p>
         <p>
-          Veri kaynağı:{' '}
+          Anlık açık veri akışı + opsiyonel{' '}
           <a
             href="https://www.live-football-api.com/"
             target="_blank"

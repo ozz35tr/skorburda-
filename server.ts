@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
+  DataProviderId,
   H2HMatch,
   LeagueItem,
   LineupPlayer,
@@ -14,44 +15,99 @@ import type {
   MatchStatus,
   MatchSummary,
   StandingRow,
+  TeamFormGroup,
   TeamLineup,
 } from './src/types/football.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const UPSTREAM_BASE = 'https://live-football-api.com/api/v1';
+const LFA_BASE = 'https://live-football-api.com/api/v1';
+const ESPN_SITE_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+const ESPN_API_BASE = 'https://site.api.espn.com/apis/v2/sports/soccer';
 const DEFAULT_TIMEZONE = 'Europe/Istanbul';
-const CACHE_MAX_ENTRIES = 300;
+const CACHE_MAX_ENTRIES = 400;
 const REQUEST_TIMEOUT_MS = 12000;
+
+interface EspnLeagueDef {
+  slug: string;
+  name: string;
+  country: string;
+  logo?: string;
+}
+
+const ESPN_LEAGUES: EspnLeagueDef[] = [
+  { slug: 'tur.1', name: 'Trendyol Süper Lig', country: 'Türkiye' },
+  { slug: 'tur.2', name: 'Trendyol 1. Lig', country: 'Türkiye' },
+  { slug: 'uefa.champions', name: 'UEFA Şampiyonlar Ligi', country: 'Avrupa' },
+  { slug: 'uefa.europa', name: 'UEFA Avrupa Ligi', country: 'Avrupa' },
+  { slug: 'uefa.europa.conf', name: 'UEFA Konferans Ligi', country: 'Avrupa' },
+  { slug: 'uefa.nations', name: 'UEFA Uluslar Ligi', country: 'Avrupa' },
+  { slug: 'eng.1', name: 'Premier League', country: 'İngiltere' },
+  { slug: 'eng.2', name: 'Championship', country: 'İngiltere' },
+  { slug: 'esp.1', name: 'La Liga', country: 'İspanya' },
+  { slug: 'ita.1', name: 'Serie A', country: 'İtalya' },
+  { slug: 'ger.1', name: 'Bundesliga', country: 'Almanya' },
+  { slug: 'fra.1', name: 'Ligue 1', country: 'Fransa' },
+  { slug: 'ned.1', name: 'Eredivisie', country: 'Hollanda' },
+  { slug: 'por.1', name: 'Liga Portugal', country: 'Portekiz' },
+  { slug: 'bel.1', name: 'Pro League', country: 'Belçika' },
+  { slug: 'sco.1', name: 'Premiership', country: 'İskoçya' },
+  { slug: 'gre.1', name: 'Super League', country: 'Yunanistan' },
+  { slug: 'eng.fa', name: 'FA Cup', country: 'İngiltere' },
+  { slug: 'eng.league_cup', name: 'EFL Cup', country: 'İngiltere' },
+  { slug: 'esp.copa_del_rey', name: 'Copa del Rey', country: 'İspanya' },
+  { slug: 'ita.coppa_italia', name: 'Coppa Italia', country: 'İtalya' },
+  { slug: 'ger.dfb_pokal', name: 'DFB-Pokal', country: 'Almanya' },
+  { slug: 'fra.coupe_de_france', name: 'Coupe de France', country: 'Fransa' },
+];
+
+const ESPN_LEAGUE_MAP = new Map<string, EspnLeagueDef>(
+  ESPN_LEAGUES.map((l) => [l.slug, l])
+);
 
 interface CacheEntry {
   expiresAt: number;
+  fetchedAt: string;
   data: unknown;
 }
 
 const cache = new Map<string, CacheEntry>();
 
-function getCached(key: string): unknown | null {
+function getCachedEntry(key: string): CacheEntry | null {
   const entry = cache.get(key);
   if (!entry) return null;
   if (Date.now() > entry.expiresAt) {
     cache.delete(key);
     return null;
   }
-  return entry.data;
+  return entry;
 }
 
-function setCached(key: string, data: unknown, ttlMs: number): void {
+function getCached(key: string): unknown | null {
+  return getCachedEntry(key)?.data ?? null;
+}
+
+function setCached(key: string, data: unknown, ttlMs: number): string {
   if (cache.size >= CACHE_MAX_ENTRIES) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey) cache.delete(oldestKey);
   }
-  cache.set(key, { expiresAt: Date.now() + ttlMs, data });
+  const fetchedAt = new Date().toISOString();
+  cache.set(key, { expiresAt: Date.now() + ttlMs, fetchedAt, data });
+  return fetchedAt;
 }
 
-function getApiKey(): string {
+function getLfaApiKey(): string {
   return (process.env.LIVE_FOOTBALL_API_KEY || '').trim();
+}
+
+function useLfaProvider(): boolean {
+  return process.env.USE_LIVE_FOOTBALL_API === 'true' && Boolean(getLfaApiKey());
+}
+
+function getActiveProvider(): DataProviderId {
+  return useLfaProvider() ? 'live-football-api' : 'espn-public';
 }
 
 function safeHttpUrl(value: unknown): string | undefined {
@@ -74,6 +130,10 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     return value as Record<string, unknown>;
   }
   return null;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
 }
 
 function asString(value: unknown): string | undefined {
@@ -103,7 +163,7 @@ function isValidDate(value: string): boolean {
 }
 
 function isValidId(value: string): boolean {
-  return /^[a-zA-Z0-9_-]{1,32}$/.test(value);
+  return /^[a-zA-Z0-9._-]{1,64}$/.test(value);
 }
 
 function isValidTimezone(value: string): boolean {
@@ -128,21 +188,22 @@ function getTodayDateString(timeZone: string): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function extractCredits(payload: unknown): number | null {
-  const rec = asRecord(payload);
-  if (!rec) return null;
-  const credits =
-    asNumber(rec.credits_remaining) ??
-    asNumber(rec.remaining_credits) ??
-    asNumber(asRecord(rec.meta)?.credits_remaining);
-  return credits;
-}
-
-function formatTimeFromIso(iso: string | undefined, timeZone: string): string | null {
+function formatTimeFromIso(
+  iso: string | undefined,
+  timeZone: string,
+  dateHint?: string
+): string | null {
   if (!iso) return null;
-  const matchHHMM = iso.match(/^(\d{1,2}:\d{2})$/);
-  if (matchHHMM) return matchHHMM[1].padStart(5, '0');
-  const parsed = new Date(iso);
+  const matchHHMM = iso.match(/^(\d{1,2}):(\d{2})$/);
+  let parsed: Date;
+  if (matchHHMM) {
+    const hh = matchHHMM[1].padStart(2, '0');
+    const mm = matchHHMM[2];
+    const baseDate = dateHint && isValidDate(dateHint) ? dateHint : getTodayDateString('UTC');
+    parsed = new Date(`${baseDate}T${hh}:${mm}:00Z`);
+  } else {
+    parsed = new Date(iso);
+  }
   if (Number.isNaN(parsed.getTime())) return null;
   try {
     return new Intl.DateTimeFormat('tr-TR', {
@@ -156,321 +217,183 @@ function formatTimeFromIso(iso: string | undefined, timeZone: string): string | 
   }
 }
 
-function classifyStatus(
-  rawStatusInput: string | undefined,
-  minuteInput: string | undefined,
-  kickoffTime: string | null
-): { status: MatchStatus; statusText: string; rawStatus: string } {
-  const raw = (rawStatusInput || '').trim();
-  const upper = raw.toUpperCase();
-  const minClean = (minuteInput || '').replace(/['\s]+/g, '');
-
-  if (
-    upper === 'HT' ||
-    upper === 'HALF TIME' ||
-    upper === 'HALFTIME' ||
-    upper === 'HALF-TIME' ||
-    upper === 'BT'
-  ) {
-    return { status: 'ht', statusText: 'İY', rawStatus: raw || 'HT' };
-  }
-
-  if (
-    upper === 'FT' ||
-    upper === 'AET' ||
-    upper === 'PEN' ||
-    upper === 'FINISHED' ||
-    upper === 'ENDED' ||
-    upper === 'FULL TIME' ||
-    upper === 'FULL-TIME' ||
-    upper === 'AWD' ||
-    upper === 'WO'
-  ) {
-    const text = upper === 'AET' ? 'UZ' : upper === 'PEN' ? 'PEN' : 'MS';
-    return { status: 'ft', statusText: text, rawStatus: raw || 'FT' };
-  }
-
-  if (
-    upper === 'PST' ||
-    upper === 'POSTPONED' ||
-    upper === 'SUSP' ||
-    upper === 'SUSPENDED' ||
-    upper === 'INT' ||
-    upper === 'INTERRUPTED'
-  ) {
-    return { status: 'postponed', statusText: 'Ert.', rawStatus: raw || 'PST' };
-  }
-
-  if (upper === 'CANC' || upper === 'CANCELLED' || upper === 'ABD' || upper === 'ABANDONED') {
-    return { status: 'cancelled', statusText: 'İpt.', rawStatus: raw || 'CANC' };
-  }
-
-  if (
-    upper === 'LIVE' ||
-    upper === 'IN PLAY' ||
-    upper === 'INPLAY' ||
-    upper === '1H' ||
-    upper === '2H' ||
-    upper === 'ET' ||
-    upper === 'P' ||
-    upper === 'EXTRA TIME' ||
-    upper === 'PENALTIES' ||
-    upper.includes('HALF') ||
-    /^\d{1,3}(\+\d{1,2})?'?$/.test(upper)
-  ) {
-    const displayMin = minClean
-      ? `${minClean}'`
-      : /^\d{1,3}(\+\d{1,2})?'?$/.test(upper)
-      ? `${upper.replace("'", '')}'`
-      : 'Canlı';
-    return { status: 'live', statusText: displayMin, rawStatus: raw || 'LIVE' };
-  }
-
-  if (
-    upper === 'NS' ||
-    upper === 'NOT STARTED' ||
-    upper === 'SCHEDULED' ||
-    upper === 'UPCOMING' ||
-    upper === 'TIMED' ||
-    upper === 'TBD' ||
-    upper === ''
-  ) {
-    return {
-      status: 'upcoming',
-      statusText: kickoffTime || 'Planlı',
-      rawStatus: raw || 'NS',
-    };
-  }
-
-  return { status: 'other', statusText: raw || '—', rawStatus: raw };
+function parseEspnCompositeId(rawId: string): { slug: string; eventId: string } | null {
+  const parts = rawId.split('__');
+  if (parts.length !== 2) return null;
+  const [slug, eventId] = parts;
+  if (!ESPN_LEAGUE_MAP.has(slug)) return null;
+  if (!/^\d{4,15}$/.test(eventId)) return null;
+  return { slug, eventId };
 }
 
-function normalizeTeam(raw: unknown, fallbackName = 'Takım') {
-  const rec = asRecord(raw);
-  if (!rec) {
+function classifyEspnStatus(
+  statusObj: Record<string, unknown> | null,
+  kickoffTime: string | null
+): { status: MatchStatus; statusText: string; rawStatus: string; minute: string | null } {
+  const typeObj = asRecord(statusObj?.type);
+  const state = (asString(typeObj?.state) || '').toLowerCase();
+  const name = (asString(typeObj?.name) || '').toUpperCase();
+  const shortDetail = asString(typeObj?.shortDetail) || '';
+  const displayClock = asString(statusObj?.displayClock) || '';
+
+  if (name.includes('HALFTIME') || shortDetail.toUpperCase() === 'HT') {
+    return { status: 'ht', statusText: 'İY', rawStatus: name || 'HT', minute: '45' };
+  }
+  if (name.includes('POSTPONED')) {
+    return { status: 'postponed', statusText: 'Ert.', rawStatus: name, minute: null };
+  }
+  if (name.includes('CANCEL') || name.includes('ABANDON')) {
+    return { status: 'cancelled', statusText: 'İpt.', rawStatus: name, minute: null };
+  }
+  if (state === 'in') {
+    const cleanMin = (displayClock || shortDetail).replace(/\s+/g, '');
     return {
-      id: '',
-      name: asString(raw) || fallbackName,
+      status: 'live',
+      statusText: cleanMin || 'Canlı',
+      rawStatus: name || 'IN',
+      minute: cleanMin || null,
     };
   }
+  if (state === 'post') {
+    const text = name.includes('PEN') ? 'PEN' : name.includes('AET') ? 'UZ' : 'MS';
+    return { status: 'ft', statusText: text, rawStatus: name || 'FT', minute: null };
+  }
   return {
-    id: asString(rec.id ?? rec.team_id) || '',
-    name: asString(rec.name ?? rec.team_name ?? rec.short_name) || fallbackName,
-    logo: safeHttpUrl(rec.logo ?? rec.badge ?? rec.image ?? rec.crest),
+    status: 'upcoming',
+    statusText: kickoffTime || 'Planlı',
+    rawStatus: name || 'NS',
+    minute: null,
   };
 }
 
-function normalizeMatch(
-  raw: unknown,
-  fallbackLeague: { id?: string; name?: string; country?: string; logo?: string } = {},
-  timeZone = DEFAULT_TIMEZONE
+function normalizeEspnEvent(
+  eventRaw: unknown,
+  leagueDef: EspnLeagueDef,
+  leagueLogo: string | undefined,
+  timeZone: string
 ): MatchSummary | null {
-  const rec = asRecord(raw);
-  if (!rec) return null;
+  const ev = asRecord(eventRaw);
+  if (!ev) return null;
+  const eventId = asString(ev.id);
+  if (!eventId) return null;
 
-  const id = asString(rec.id ?? rec.match_id ?? rec.fixture_id);
-  if (!id) return null;
+  const comp = asRecord(asArray(ev.competitions)[0]);
+  const competitors = asArray(comp?.competitors).map(asRecord).filter(Boolean) as Array<
+    Record<string, unknown>
+  >;
+  if (competitors.length < 2) return null;
 
-  const leagueRec = asRecord(rec.league ?? rec.competition ?? rec.tournament);
-  const leagueId =
-    asString(leagueRec?.id ?? rec.league_id ?? fallbackLeague.id) || 'other';
-  const leagueName =
-    asString(
-      leagueRec?.name ?? rec.league_name ?? rec.competition_name ?? fallbackLeague.name
-    ) || 'Diğer Ligler';
-  const leagueCountry = asString(
-    leagueRec?.country ?? rec.country ?? rec.league_country ?? fallbackLeague.country
-  );
-  const leagueLogo = safeHttpUrl(
-    leagueRec?.logo ?? rec.league_logo ?? leagueRec?.flag ?? fallbackLeague.logo
-  );
-  const round = asString(leagueRec?.round ?? rec.round ?? rec.stage);
+  const homeComp =
+    competitors.find((c) => asString(c.homeAway)?.toLowerCase() === 'home') ||
+    competitors[0];
+  const awayComp =
+    competitors.find((c) => asString(c.homeAway)?.toLowerCase() === 'away') ||
+    competitors[1];
 
-  const home = normalizeTeam(
-    rec.home ?? rec.home_team ?? rec.localteam ?? asRecord(rec.teams)?.home,
-    asString(rec.home_name ?? rec.home_team_name) || 'Ev Sahibi'
-  );
-  const away = normalizeTeam(
-    rec.away ?? rec.away_team ?? rec.visitorteam ?? asRecord(rec.teams)?.away,
-    asString(rec.away_name ?? rec.away_team_name) || 'Deplasman'
-  );
+  const homeTeam = asRecord(homeComp.team);
+  const awayTeam = asRecord(awayComp.team);
 
-  const scoreRec = asRecord(rec.score ?? rec.goals ?? rec.scores);
-  const ftScoreRec = asRecord(scoreRec?.fulltime ?? scoreRec?.ft);
-  const htScoreRec = asRecord(scoreRec?.halftime ?? scoreRec?.ht);
-  const penScoreRec = asRecord(scoreRec?.penalty ?? scoreRec?.penalties);
+  const kickoffIso = asString(comp?.date ?? ev.date) || null;
+  const kickoffTime = formatTimeFromIso(kickoffIso || undefined, timeZone);
 
-  const homeScore =
-    asNumber(scoreRec?.home ?? ftScoreRec?.home ?? rec.home_score ?? rec.goals_home) ??
-    null;
-  const awayScore =
-    asNumber(scoreRec?.away ?? ftScoreRec?.away ?? rec.away_score ?? rec.goals_away) ??
-    null;
-
-  const htHome = asNumber(htScoreRec?.home ?? scoreRec?.ht_home ?? rec.ht_home) ?? null;
-  const htAway = asNumber(htScoreRec?.away ?? scoreRec?.ht_away ?? rec.ht_away) ?? null;
-  const penHome = asNumber(penScoreRec?.home ?? scoreRec?.pen_home) ?? null;
-  const penAway = asNumber(penScoreRec?.away ?? scoreRec?.pen_away) ?? null;
-
-  const kickoffIso =
-    asString(rec.kickoff ?? rec.date ?? rec.start_time ?? rec.datetime ?? rec.timestamp) ||
-    null;
-  const kickoffTime =
-    asString(rec.time ?? rec.match_time) ||
-    formatTimeFromIso(kickoffIso || undefined, timeZone);
-
-  const minuteRaw = asString(
-    rec.minute ??
-      rec.elapsed ??
-      rec.match_minute ??
-      asRecord(rec.status)?.elapsed ??
-      asRecord(rec.time)?.elapsed
-  );
-  const statusRaw = asString(
-    asRecord(rec.status)?.short ??
-      asRecord(rec.status)?.long ??
-      rec.status ??
-      rec.match_status ??
-      rec.state
-  );
-
-  const { status, statusText, rawStatus } = classifyStatus(
-    statusRaw,
-    minuteRaw,
+  const statusObj = asRecord(comp?.status ?? ev.status);
+  const { status, statusText, rawStatus, minute } = classifyEspnStatus(
+    statusObj,
     kickoffTime
   );
 
-  const venueRec = asRecord(rec.venue ?? rec.stadium);
-  const venue = asString(venueRec?.name ?? rec.venue_name ?? rec.venue ?? rec.stadium) || null;
+  const homeScore = status === 'upcoming' ? null : asNumber(homeComp.score);
+  const awayScore = status === 'upcoming' ? null : asNumber(awayComp.score);
 
-  const redRec = asRecord(rec.red_cards ?? rec.redcards);
-  const redHome = asNumber(redRec?.home ?? rec.home_red_cards) ?? 0;
-  const redAway = asNumber(redRec?.away ?? rec.away_red_cards) ?? 0;
+  const detailsArr = asArray(comp?.details);
+  let redHome = 0;
+  let redAway = 0;
+  const homeTeamId = asString(homeTeam?.id) || '';
+  const awayTeamId = asString(awayTeam?.id) || '';
+  for (const d of detailsArr) {
+    const dr = asRecord(d);
+    if (!dr) continue;
+    const isRed = dr.redCard === true;
+    if (!isRed) continue;
+    const tId = asString(asRecord(dr.team)?.id);
+    if (tId && tId === homeTeamId) redHome++;
+    else if (tId && tId === awayTeamId) redAway++;
+  }
+
+  const venueObj = asRecord(comp?.venue);
+  const venue = asString(venueObj?.fullName ?? venueObj?.displayName) || null;
+
+  const seasonObj = asRecord(ev.season);
+  const round = asString(seasonObj?.slug) || undefined;
 
   return {
-    id,
-    leagueId,
-    leagueName,
-    leagueCountry,
-    leagueLogo,
-    round,
+    id: `${leagueDef.slug}__${eventId}`,
+    leagueId: leagueDef.slug,
+    leagueName: leagueDef.name,
+    leagueCountry: leagueDef.country,
+    leagueLogo: safeHttpUrl(leagueLogo ?? leagueDef.logo),
+    round: round && !/^\d+$/.test(round) ? round.replace(/-/g, ' ') : undefined,
     status,
     statusText,
     rawStatus,
-    minute: minuteRaw || null,
+    minute,
     kickoffTime,
     kickoffIso,
     venue,
-    home,
-    away,
+    home: {
+      id: homeTeamId,
+      name: asString(homeTeam?.displayName ?? homeTeam?.shortDisplayName ?? homeTeam?.name) || 'Ev Sahibi',
+      logo: safeHttpUrl(homeTeam?.logo ?? asRecord(asArray(homeTeam?.logos)[0])?.href),
+    },
+    away: {
+      id: awayTeamId,
+      name: asString(awayTeam?.displayName ?? awayTeam?.shortDisplayName ?? awayTeam?.name) || 'Deplasman',
+      logo: safeHttpUrl(awayTeam?.logo ?? asRecord(asArray(awayTeam?.logos)[0])?.href),
+    },
     score: {
-      home: status === 'upcoming' ? null : homeScore,
-      away: status === 'upcoming' ? null : awayScore,
-      htHome,
-      htAway,
-      penHome,
-      penAway,
+      home: homeScore,
+      away: awayScore,
     },
     redCards: redHome > 0 || redAway > 0 ? { home: redHome, away: redAway } : undefined,
   };
 }
 
-function extractMatchesArray(payload: unknown, timeZone: string): MatchSummary[] {
-  const rec = asRecord(payload);
-  const dataNode = asRecord(rec?.data) ?? rec;
-  const matches: MatchSummary[] = [];
+async function fetchEspnJson(url: string, cacheKey: string, ttlMs: number): Promise<unknown> {
+  const cached = getCached(cacheKey);
+  if (cached) return cached;
 
-  const candidateList =
-    (Array.isArray(dataNode?.matches) && dataNode.matches) ||
-    (Array.isArray(dataNode?.fixtures) && dataNode.fixtures) ||
-    (Array.isArray(dataNode?.events) && dataNode.events) ||
-    (Array.isArray(rec?.data) && rec.data) ||
-    (Array.isArray(payload) && payload) ||
-    null;
-
-  if (candidateList) {
-    for (const item of candidateList) {
-      const itemRec = asRecord(item);
-      if (itemRec && Array.isArray(itemRec.matches)) {
-        const leagueMeta = {
-          id: asString(itemRec.league_id ?? itemRec.id),
-          name: asString(itemRec.league_name ?? itemRec.name),
-          country: asString(itemRec.country),
-          logo: safeHttpUrl(itemRec.logo ?? itemRec.league_logo),
-        };
-        for (const sub of itemRec.matches) {
-          const m = normalizeMatch(sub, leagueMeta, timeZone);
-          if (m) matches.push(m);
-        }
-      } else {
-        const m = normalizeMatch(item, {}, timeZone);
-        if (m) matches.push(m);
-      }
-    }
-    return matches;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error(`ESPN HTTP ${res.status}`);
   }
-
-  const leaguesNode = dataNode?.leagues ?? dataNode?.competitions;
-  if (Array.isArray(leaguesNode)) {
-    for (const lg of leaguesNode) {
-      const lgRec = asRecord(lg);
-      if (!lgRec) continue;
-      const leagueMeta = {
-        id: asString(lgRec.id ?? lgRec.league_id),
-        name: asString(lgRec.name ?? lgRec.league_name),
-        country: asString(lgRec.country),
-        logo: safeHttpUrl(lgRec.logo ?? lgRec.flag),
-      };
-      const subMatches = Array.isArray(lgRec.matches)
-        ? lgRec.matches
-        : Array.isArray(lgRec.fixtures)
-        ? lgRec.fixtures
-        : [];
-      for (const sub of subMatches) {
-        const m = normalizeMatch(sub, leagueMeta, timeZone);
-        if (m) matches.push(m);
-      }
-    }
-  }
-
-  return matches;
+  const data = await res.json();
+  setCached(cacheKey, data, ttlMs);
+  return data;
 }
 
-function normalizeLeagues(payload: unknown): LeagueItem[] {
-  const rec = asRecord(payload);
-  const dataNode = asRecord(rec?.data);
-  const list =
-    (Array.isArray(dataNode?.leagues) && dataNode.leagues) ||
-    (Array.isArray(dataNode?.competitions) && dataNode.competitions) ||
-    (Array.isArray(rec?.data) && rec.data) ||
-    (Array.isArray(rec?.leagues) && rec.leagues) ||
-    (Array.isArray(payload) && payload) ||
-    [];
-
-  const result: LeagueItem[] = [];
-  for (const item of list) {
-    const lg = asRecord(item);
-    if (!lg) continue;
-    const nestedLeague = asRecord(lg.league);
-    const countryRec = asRecord(lg.country);
-    const id = asString(nestedLeague?.id ?? lg.id ?? lg.league_id);
-    const name = asString(nestedLeague?.name ?? lg.name ?? lg.league_name);
-    if (!id || !name) continue;
-    result.push({
-      id,
-      name,
-      country: asString(countryRec?.name ?? lg.country ?? lg.country_name),
-      logo: safeHttpUrl(nestedLeague?.logo ?? lg.logo ?? lg.image ?? countryRec?.flag),
-      type: asString(nestedLeague?.type ?? lg.type),
-      season: asString(lg.season ?? lg.current_season),
-    });
-  }
-  return result;
-}
+const ESPN_STAT_MAP: Array<{ key: string; label: string; isPct?: boolean }> = [
+  { key: 'possessionPct', label: 'Topla Oynama', isPct: true },
+  { key: 'totalShots', label: 'Toplam Şut' },
+  { key: 'shotsOnTarget', label: 'İsabetli Şut' },
+  { key: 'blockedShots', label: 'Engellenen Şut' },
+  { key: 'wonCorners', label: 'Korner' },
+  { key: 'foulsCommitted', label: 'Faul' },
+  { key: 'offsides', label: 'Ofsayt' },
+  { key: 'saves', label: 'Kaleci Kurtarışı' },
+  { key: 'totalPasses', label: 'Toplam Pas' },
+  { key: 'accuratePasses', label: 'İsabetli Pas' },
+  { key: 'totalTackles', label: 'Müdahale' },
+  { key: 'yellowCards', label: 'Sarı Kart' },
+  { key: 'redCards', label: 'Kırmızı Kart' },
+];
 
 function classifyEventType(rawType: string, detail: string): MatchEventType {
   const combined = `${rawType} ${detail}`.toLowerCase();
-  if (combined.includes('own goal') || combined.includes('kendi kalesine') || combined.includes('og')) {
+  if (combined.includes('own goal') || combined.includes('own-goal') || combined.includes('kendi kalesine')) {
     return 'own_goal';
   }
   if (combined.includes('missed') && combined.includes('pen')) {
@@ -482,7 +405,12 @@ function classifyEventType(rawType: string, detail: string): MatchEventType {
   if (combined.includes('goal') || combined.includes('gol')) {
     return 'goal';
   }
-  if (combined.includes('second yellow') || combined.includes('yellowred') || combined.includes('2. sarı')) {
+  if (
+    combined.includes('second yellow') ||
+    combined.includes('yellowred') ||
+    combined.includes('yellow-red') ||
+    combined.includes('2. sarı')
+  ) {
     return 'yellow_red';
   }
   if (combined.includes('red') || combined.includes('kırmızı')) {
@@ -500,321 +428,329 @@ function classifyEventType(rawType: string, detail: string): MatchEventType {
   return 'other';
 }
 
-const STAT_LABEL_TR: Record<string, string> = {
-  possession: 'Topla Oynama',
-  ball_possession: 'Topla Oynama',
-  'ball possession': 'Topla Oynama',
-  shots: 'Toplam Şut',
-  total_shots: 'Toplam Şut',
-  'total shots': 'Toplam Şut',
-  shots_on_target: 'İsabetli Şut',
-  'shots on goal': 'İsabetli Şut',
-  'shots on target': 'İsabetli Şut',
-  shots_off_target: 'İsabetsiz Şut',
-  'shots off goal': 'İsabetsiz Şut',
-  corners: 'Korner',
-  corner_kicks: 'Korner',
-  'corner kicks': 'Korner',
-  fouls: 'Faul',
-  offsides: 'Ofsayt',
-  yellow_cards: 'Sarı Kart',
-  'yellow cards': 'Sarı Kart',
-  red_cards: 'Kırmızı Kart',
-  'red cards': 'Kırmızı Kart',
-  saves: 'Kaleci Kurtarışı',
-  goalkeeper_saves: 'Kaleci Kurtarışı',
-  passes: 'Toplam Pas',
-  'total passes': 'Toplam Pas',
-  passes_accurate: 'İsabetli Pas',
-  'passes accurate': 'İsabetli Pas',
-  dangerous_attacks: 'Tehlikeli Atak',
-  attacks: 'Atak',
-  expected_goals: 'Gol Beklentisi (xG)',
-  xg: 'Gol Beklentisi (xG)',
-};
+function normalizeEspnSummary(
+  payload: unknown,
+  leagueDef: EspnLeagueDef,
+  eventId: string,
+  timeZone: string
+): {
+  match: MatchSummary | null;
+  events: MatchEvent[];
+  stats: MatchStat[];
+  lineups: { home: TeamLineup | null; away: TeamLineup | null };
+  teamForms: TeamFormGroup[];
+  referee: string | null;
+  venue: string | null;
+  attendance: string | null;
+} {
+  const root = asRecord(payload) ?? {};
+  const header = asRecord(root.header);
+  const comp = asRecord(asArray(header?.competitions)[0]);
+  const competitors = asArray(comp?.competitors).map(asRecord).filter(Boolean) as Array<
+    Record<string, unknown>
+  >;
+  const homeComp =
+    competitors.find((c) => asString(c.homeAway)?.toLowerCase() === 'home') ||
+    competitors[0] ||
+    null;
+  const awayComp =
+    competitors.find((c) => asString(c.homeAway)?.toLowerCase() === 'away') ||
+    competitors[1] ||
+    null;
 
-function translateStatLabel(raw: string): string {
-  const key = raw.trim().toLowerCase();
-  return STAT_LABEL_TR[key] || raw;
-}
+  const homeTeam = asRecord(homeComp?.team);
+  const awayTeam = asRecord(awayComp?.team);
+  const homeId = asString(homeTeam?.id) || '';
+  const awayId = asString(awayTeam?.id) || '';
+  const homeName = asString(homeTeam?.displayName ?? homeTeam?.name) || 'Ev Sahibi';
+  const awayName = asString(awayTeam?.displayName ?? awayTeam?.name) || 'Deplasman';
 
-function parseStatPair(label: string, homeRaw: unknown, awayRaw: unknown): MatchStat | null {
-  const home = asString(homeRaw);
-  const away = asString(awayRaw);
-  if (home === undefined && away === undefined) return null;
-  const hStr = home ?? '0';
-  const aStr = away ?? '0';
-  const hNum = parseFloat(hStr.replace('%', '')) || 0;
-  const aNum = parseFloat(aStr.replace('%', '')) || 0;
-  const total = hNum + aNum;
-  const homePct = total > 0 ? Math.round((hNum / total) * 100) : 50;
-  const awayPct = total > 0 ? 100 - homePct : 50;
-  return {
-    label: translateStatLabel(label),
-    home: hStr,
-    away: aStr,
-    homePct,
-    awayPct,
-  };
-}
+  const kickoffIso = asString(comp?.date) || null;
+  const kickoffTime = formatTimeFromIso(kickoffIso || undefined, timeZone);
+  const statusInfo = classifyEspnStatus(asRecord(comp?.status), kickoffTime);
+  const gameInfo = asRecord(root.gameInfo);
+  const venue = asString(asRecord(gameInfo?.venue)?.fullName) || null;
+  const officials = asArray(gameInfo?.officials)
+    .map((o) => asString(asRecord(o)?.displayName))
+    .filter(Boolean) as string[];
+  const referee = officials[0] || null;
+  const attendance = asString(gameInfo?.attendance) || null;
 
-function normalizeEvents(dataNode: Record<string, unknown>, homeId: string, awayId: string): MatchEvent[] {
-  const list =
-    (Array.isArray(dataNode.events) && dataNode.events) ||
-    (Array.isArray(dataNode.timeline) && dataNode.timeline) ||
-    (Array.isArray(dataNode.incidents) && dataNode.incidents) ||
-    [];
+  const match: MatchSummary | null = homeComp && awayComp
+    ? {
+        id: `${leagueDef.slug}__${eventId}`,
+        leagueId: leagueDef.slug,
+        leagueName: leagueDef.name,
+        leagueCountry: leagueDef.country,
+        status: statusInfo.status,
+        statusText: statusInfo.statusText,
+        rawStatus: statusInfo.rawStatus,
+        minute: statusInfo.minute,
+        kickoffTime,
+        kickoffIso,
+        venue,
+        home: {
+          id: homeId,
+          name: homeName,
+          logo: safeHttpUrl(asRecord(asArray(homeTeam?.logos)[0])?.href ?? homeTeam?.logo),
+        },
+        away: {
+          id: awayId,
+          name: awayName,
+          logo: safeHttpUrl(asRecord(asArray(awayTeam?.logos)[0])?.href ?? awayTeam?.logo),
+        },
+        score: {
+          home: statusInfo.status === 'upcoming' ? null : asNumber(homeComp.score),
+          away: statusInfo.status === 'upcoming' ? null : asNumber(awayComp.score),
+        },
+      }
+    : null;
 
-  const result: MatchEvent[] = [];
-  for (let i = 0; i < list.length; i++) {
-    const ev = asRecord(list[i]);
+  // Events
+  const events: MatchEvent[] = [];
+  for (let i = 0; i < asArray(root.keyEvents).length; i++) {
+    const ev = asRecord(asArray(root.keyEvents)[i]);
     if (!ev) continue;
-    const rawTime =
-      asString(asRecord(ev.time)?.elapsed ?? ev.minute ?? ev.time ?? ev.elapsed) || '';
-    const extraTime = asNumber(asRecord(ev.time)?.extra ?? ev.extra_minute);
-    const minute = rawTime
-      ? extraTime
-        ? `${rawTime}+${extraTime}'`
-        : `${rawTime.replace("'", '')}'`
-      : '—';
+    const typeObj = asRecord(ev.type);
+    const rawType = `${asString(typeObj?.type) || ''} ${asString(typeObj?.text) || ''}`;
+    const shortText = asString(ev.shortText) || '';
+    const fullText = asString(ev.text) || '';
+    const clockVal = asString(asRecord(ev.clock)?.displayValue) || '—';
+    const evTeamId = asString(asRecord(ev.team)?.id);
+    const side: 'home' | 'away' | 'neutral' =
+      evTeamId && evTeamId === homeId
+        ? 'home'
+        : evTeamId && evTeamId === awayId
+        ? 'away'
+        : 'neutral';
 
-    const teamRec = asRecord(ev.team);
-    const evTeamId = asString(teamRec?.id ?? ev.team_id);
-    const sideStr = (asString(ev.side ?? ev.team_side) || '').toLowerCase();
-    let side: 'home' | 'away' | 'neutral' = 'neutral';
-    if (sideStr === 'home' || sideStr === 'local') side = 'home';
-    else if (sideStr === 'away' || sideStr === 'visitor') side = 'away';
-    else if (evTeamId && homeId && evTeamId === homeId) side = 'home';
-    else if (evTeamId && awayId && evTeamId === awayId) side = 'away';
+    const participants = asArray(ev.participants);
+    const p0 = asString(asRecord(asRecord(participants[0])?.athlete)?.displayName);
+    const p1 = asString(asRecord(asRecord(participants[1])?.athlete)?.displayName);
 
-    const rawType = asString(ev.type ?? ev.event_type ?? ev.kind) || '';
-    const detail = asString(ev.detail ?? ev.description ?? ev.result) || '';
-    const playerRec = asRecord(ev.player);
-    const assistRec = asRecord(ev.assist ?? ev.secondary_player);
-    const player =
-      asString(playerRec?.name ?? ev.player_name ?? ev.player ?? ev.scorer) || 'Oyuncu';
-    const assist = asString(assistRec?.name ?? ev.assist_name ?? ev.assist);
-
-    result.push({
+    const evType = classifyEventType(rawType, fullText);
+    events.push({
       id: asString(ev.id) || `ev-${i}`,
-      minute,
+      minute: clockVal,
       side,
-      type: classifyEventType(rawType, detail),
-      player,
-      assist,
-      detail: detail || undefined,
+      type: evType,
+      player: p0 || shortText || 'Oyuncu',
+      assist: p1 && evType !== 'sub' ? p1 : undefined,
+      detail:
+        evType === 'sub' && p1
+          ? `Yerine giren: ${p0 || ''}, Çıkan: ${p1}`.trim()
+          : undefined,
     });
   }
-  return result;
-}
 
-function normalizeStats(dataNode: Record<string, unknown>): MatchStat[] {
-  const statsNode = dataNode.statistics ?? dataNode.stats;
+  // Stats
+  const boxTeams = asArray(asRecord(root.boxscore)?.teams)
+    .map(asRecord)
+    .filter(Boolean) as Array<Record<string, unknown>>;
   const stats: MatchStat[] = [];
+  if (boxTeams.length >= 2) {
+    const homeBox =
+      boxTeams.find((t) => asString(asRecord(t.team)?.id) === homeId) || boxTeams[0];
+    const awayBox =
+      boxTeams.find((t) => asString(asRecord(t.team)?.id) === awayId) || boxTeams[1];
 
-  if (Array.isArray(statsNode)) {
-    // Check if shape is [{ type/label, home, away }]
-    const firstRec = asRecord(statsNode[0]);
-    if (firstRec && ('home' in firstRec || 'away' in firstRec || 'home_value' in firstRec)) {
-      for (const item of statsNode) {
-        const rec = asRecord(item);
-        if (!rec) continue;
-        const label = asString(rec.type ?? rec.label ?? rec.name ?? rec.stat);
-        if (!label) continue;
-        const pair = parseStatPair(label, rec.home ?? rec.home_value, rec.away ?? rec.away_value);
-        if (pair) stats.push(pair);
-      }
-      return stats;
+    const hMap = new Map<string, string>();
+    const aMap = new Map<string, string>();
+    for (const st of asArray(homeBox.statistics)) {
+      const sr = asRecord(st);
+      const k = asString(sr?.name);
+      const v = asString(sr?.displayValue);
+      if (k && v !== undefined) hMap.set(k, v);
+    }
+    for (const st of asArray(awayBox.statistics)) {
+      const sr = asRecord(st);
+      const k = asString(sr?.name);
+      const v = asString(sr?.displayValue);
+      if (k && v !== undefined) aMap.set(k, v);
     }
 
-    // Check if shape is two team entries [{ team, statistics: [{ type, value }] }, ...]
-    if (statsNode.length >= 2) {
-      const t0 = asRecord(statsNode[0]);
-      const t1 = asRecord(statsNode[1]);
-      const s0 = Array.isArray(t0?.statistics) ? t0.statistics : [];
-      const s1 = Array.isArray(t1?.statistics) ? t1.statistics : [];
-      const map1 = new Map<string, unknown>();
-      for (const entry of s1) {
-        const er = asRecord(entry);
-        const key = asString(er?.type ?? er?.name);
-        if (key) map1.set(key, er?.value);
-      }
-      for (const entry of s0) {
-        const er = asRecord(entry);
-        const key = asString(er?.type ?? er?.name);
-        if (!key) continue;
-        const pair = parseStatPair(key, er?.value, map1.get(key));
-        if (pair) stats.push(pair);
-      }
+    for (const def of ESPN_STAT_MAP) {
+      const hRaw = hMap.get(def.key);
+      const aRaw = aMap.get(def.key);
+      if (hRaw === undefined && aRaw === undefined) continue;
+      const hNum = parseFloat((hRaw || '0').replace('%', '')) || 0;
+      const aNum = parseFloat((aRaw || '0').replace('%', '')) || 0;
+      const total = hNum + aNum;
+      const homePct = total > 0 ? Math.round((hNum / total) * 100) : 50;
+      stats.push({
+        label: def.label,
+        home: def.isPct ? `${hRaw || '0'}%` : hRaw || '0',
+        away: def.isPct ? `${aRaw || '0'}%` : aRaw || '0',
+        homePct,
+        awayPct: 100 - homePct,
+      });
     }
-  } else {
-    const obj = asRecord(statsNode);
-    if (obj) {
-      for (const [key, val] of Object.entries(obj)) {
-        const vr = asRecord(val);
-        if (vr && ('home' in vr || 'away' in vr)) {
-          const pair = parseStatPair(key, vr.home, vr.away);
-          if (pair) stats.push(pair);
+  }
+
+  // Lineups
+  const rosters = asArray(root.rosters)
+    .map(asRecord)
+    .filter(Boolean) as Array<Record<string, unknown>>;
+  const buildLineup = (r: Record<string, unknown> | undefined, fallbackName: string): TeamLineup | null => {
+    if (!r) return null;
+    const teamRec = asRecord(r.team);
+    const starting: LineupPlayer[] = [];
+    const substitutes: LineupPlayer[] = [];
+    for (const item of asArray(r.roster)) {
+      const pr = asRecord(item);
+      if (!pr) continue;
+      const athlete = asRecord(pr.athlete);
+      const name = asString(athlete?.displayName ?? athlete?.fullName);
+      if (!name) continue;
+      const player: LineupPlayer = {
+        id: asString(athlete?.id),
+        name,
+        number: asString(pr.jersey),
+        position: asString(asRecord(pr.position)?.abbreviation),
+      };
+      if (pr.starter === true) starting.push(player);
+      else substitutes.push(player);
+    }
+    if (starting.length === 0 && substitutes.length === 0) return null;
+    return {
+      name: asString(teamRec?.displayName ?? teamRec?.name) || fallbackName,
+      formation: asString(r.formation),
+      starting,
+      substitutes,
+    };
+  };
+
+  const homeRoster = rosters.find((r) => asString(asRecord(r.team)?.id) === homeId) || rosters[0];
+  const awayRoster = rosters.find((r) => asString(asRecord(r.team)?.id) === awayId) || rosters[1];
+
+  // Recent 5 games form
+  const teamForms: TeamFormGroup[] = [];
+  for (const grp of asArray(root.lastFiveGames)) {
+    const gr = asRecord(grp);
+    if (!gr) continue;
+    const tName = asString(asRecord(gr.team)?.displayName ?? asRecord(gr.team)?.name);
+    if (!tName) continue;
+    const list: H2HMatch[] = [];
+    for (let i = 0; i < asArray(gr.events).length; i++) {
+      const me = asRecord(asArray(gr.events)[i]);
+      if (!me) continue;
+      const opponent = asString(asRecord(me.opponent)?.displayName) || 'Rakip';
+      const atVs = asString(me.atVs) || 'vs';
+      const scoreStr = asString(me.score) || '';
+      const scoreMatch = scoreStr.match(/(\d+)\s*[-:]\s*(\d+)/);
+      const rawDate = asString(me.gameDate) || '';
+      const dateShort = rawDate ? rawDate.slice(0, 10) : '—';
+      const grRes = (asString(me.gameResult) || '').toUpperCase();
+      const result: 'W' | 'D' | 'L' | undefined =
+        grRes === 'W' || grRes === 'D' || grRes === 'L' ? grRes : undefined;
+
+      // ESPN lastFiveGames lists the winning score first rather than home-away order.
+      let homeScore: number | null = null;
+      let awayScore: number | null = null;
+      if (scoreMatch) {
+        const a = Number(scoreMatch[1]);
+        const b = Number(scoreMatch[2]);
+        const high = Math.max(a, b);
+        const low = Math.min(a, b);
+        let teamScore = a;
+        let oppScore = b;
+        if (result === 'W') {
+          teamScore = high;
+          oppScore = low;
+        } else if (result === 'L') {
+          teamScore = low;
+          oppScore = high;
+        } else if (result === 'D') {
+          teamScore = a;
+          oppScore = a;
+        }
+        if (atVs === '@') {
+          homeScore = oppScore;
+          awayScore = teamScore;
+        } else {
+          homeScore = teamScore;
+          awayScore = oppScore;
         }
       }
+
+      list.push({
+        id: asString(me.id) || `f-${i}`,
+        date: dateShort,
+        league: asString(me.leagueName),
+        homeName: atVs === '@' ? opponent : tName,
+        awayName: atVs === '@' ? tName : opponent,
+        homeScore,
+        awayScore,
+        result,
+      });
+    }
+    if (list.length > 0) {
+      teamForms.push({ teamName: tName, matches: list });
     }
   }
 
-  return stats;
-}
-
-function normalizePlayerList(rawList: unknown): LineupPlayer[] {
-  if (!Array.isArray(rawList)) return [];
-  const players: LineupPlayer[] = [];
-  for (const item of rawList) {
-    const rec = asRecord(item);
-    if (!rec) continue;
-    const nested = asRecord(rec.player) ?? rec;
-    const name = asString(nested.name ?? nested.player_name);
-    if (!name) continue;
-    players.push({
-      id: asString(nested.id ?? nested.player_id),
-      name,
-      number: asString(nested.number ?? nested.jersey_number ?? nested.shirt_number),
-      position: asString(nested.pos ?? nested.position),
-      grid: asString(nested.grid),
-    });
-  }
-  return players;
-}
-
-function normalizeTeamLineup(raw: unknown, fallbackName: string): TeamLineup | null {
-  const rec = asRecord(raw);
-  if (!rec) return null;
-  const teamRec = asRecord(rec.team);
-  const coachRec = asRecord(rec.coach ?? rec.manager);
-  const starting = normalizePlayerList(rec.starting ?? rec.startXI ?? rec.lineup ?? rec.players);
-  const substitutes = normalizePlayerList(rec.substitutes ?? rec.bench ?? rec.subs);
-  if (starting.length === 0 && substitutes.length === 0) return null;
   return {
-    name: asString(teamRec?.name ?? rec.team_name ?? rec.name) || fallbackName,
-    formation: asString(rec.formation),
-    coach: asString(coachRec?.name ?? rec.coach_name ?? rec.coach),
-    starting,
-    substitutes,
-  };
-}
-
-function normalizeH2H(payload: unknown): {
-  summary: { homeWins: number; draws: number; awayWins: number; total: number };
-  matches: H2HMatch[];
-} {
-  const rec = asRecord(payload);
-  const dataNode = asRecord(rec?.data) ?? rec ?? {};
-  const list =
-    (Array.isArray(dataNode.matches) && dataNode.matches) ||
-    (Array.isArray(dataNode.h2h) && dataNode.h2h) ||
-    (Array.isArray(dataNode.fixtures) && dataNode.fixtures) ||
-    (Array.isArray(rec?.data) && rec.data) ||
-    [];
-
-  const matches: H2HMatch[] = [];
-  let homeWins = 0;
-  let draws = 0;
-  let awayWins = 0;
-
-  for (let i = 0; i < list.length; i++) {
-    const item = asRecord(list[i]);
-    if (!item) continue;
-    const home = normalizeTeam(item.home ?? item.home_team, 'Ev Sahibi');
-    const away = normalizeTeam(item.away ?? item.away_team, 'Deplasman');
-    const scoreRec = asRecord(item.score ?? item.goals);
-    const homeScore = asNumber(scoreRec?.home ?? item.home_score);
-    const awayScore = asNumber(scoreRec?.away ?? item.away_score);
-    const leagueRec = asRecord(item.league ?? item.competition);
-    matches.push({
-      id: asString(item.id ?? item.match_id) || `h2h-${i}`,
-      date: asString(item.date ?? item.match_date ?? item.kickoff) || '—',
-      league: asString(leagueRec?.name ?? item.league_name),
-      homeName: home.name,
-      awayName: away.name,
-      homeScore,
-      awayScore,
-    });
-    if (homeScore !== null && awayScore !== null) {
-      if (homeScore > awayScore) homeWins++;
-      else if (homeScore < awayScore) awayWins++;
-      else draws++;
-    }
-  }
-
-  const summaryRec = asRecord(dataNode.summary);
-  return {
-    summary: {
-      homeWins: asNumber(summaryRec?.home_wins ?? summaryRec?.homeWins) ?? homeWins,
-      draws: asNumber(summaryRec?.draws) ?? draws,
-      awayWins: asNumber(summaryRec?.away_wins ?? summaryRec?.awayWins) ?? awayWins,
-      total: asNumber(summaryRec?.total) ?? matches.length,
+    match,
+    events,
+    stats,
+    lineups: {
+      home: buildLineup(homeRoster, homeName),
+      away: buildLineup(awayRoster, awayName),
     },
-    matches,
+    teamForms,
+    referee,
+    venue,
+    attendance,
   };
 }
 
-function normalizeStandings(payload: unknown): {
+function normalizeEspnStandings(payload: unknown, slug: string): {
   leagueName?: string;
   season?: string;
   rows: StandingRow[];
 } {
-  const rec = asRecord(payload);
-  const dataNode = asRecord(rec?.data) ?? rec ?? {};
-  const leagueRec = asRecord(dataNode.league);
-  const leagueName = asString(leagueRec?.name ?? dataNode.league_name);
-  const season = asString(leagueRec?.season ?? dataNode.season);
-
-  let rawRows: unknown[] = [];
-  if (Array.isArray(dataNode.standings)) {
-    rawRows = Array.isArray(dataNode.standings[0])
-      ? (dataNode.standings[0] as unknown[])
-      : dataNode.standings;
-  } else if (Array.isArray(dataNode.table)) {
-    rawRows = dataNode.table;
-  } else if (Array.isArray(leagueRec?.standings)) {
-    rawRows = Array.isArray(leagueRec.standings[0])
-      ? (leagueRec.standings[0] as unknown[])
-      : leagueRec.standings;
-  } else if (Array.isArray(rec?.data)) {
-    rawRows = rec.data;
-  }
+  const root = asRecord(payload) ?? {};
+  const leagueDef = ESPN_LEAGUE_MAP.get(slug);
+  const child = asRecord(asArray(root.children)[0]) ?? root;
+  const firstSeason = asRecord(asArray(root.seasons)[0]);
+  const season = asString(
+    firstSeason?.displayName ??
+      firstSeason?.seasonYears ??
+      asRecord(child.season)?.displayName ??
+      asRecord(root.season)?.year
+  );
+  const entries = asArray(asRecord(child.standings)?.entries);
 
   const rows: StandingRow[] = [];
-  for (let i = 0; i < rawRows.length; i++) {
-    const r = asRecord(rawRows[i]);
-    if (!r) continue;
-    const teamRec = asRecord(r.team);
-    const allRec = asRecord(r.all ?? r.stats);
-    const goalsRec = asRecord(allRec?.goals ?? r.goals);
-    const teamName = asString(teamRec?.name ?? r.team_name ?? r.name);
-    if (!teamName) continue;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = asRecord(entries[i]);
+    if (!entry) continue;
+    const team = asRecord(entry.team);
+    const name = asString(team?.displayName ?? team?.name);
+    if (!name) continue;
+    const statMap = new Map<string, number>();
+    for (const st of asArray(entry.stats)) {
+      const sr = asRecord(st);
+      const k = asString(sr?.name);
+      const v = asNumber(sr?.value);
+      if (k && v !== null) statMap.set(k, v);
+    }
 
-    const played = asNumber(allRec?.played ?? r.played ?? r.mp ?? r.matches_played) ?? 0;
-    const won = asNumber(allRec?.win ?? allRec?.won ?? r.won ?? r.win ?? r.w) ?? 0;
-    const drawn = asNumber(allRec?.draw ?? allRec?.drawn ?? r.drawn ?? r.draw ?? r.d) ?? 0;
-    const lost = asNumber(allRec?.lose ?? allRec?.lost ?? r.lost ?? r.loss ?? r.l) ?? 0;
-    const goalsFor = asNumber(goalsRec?.for ?? r.goals_for ?? r.gf ?? r.scored) ?? 0;
-    const goalsAgainst = asNumber(goalsRec?.against ?? r.goals_against ?? r.ga ?? r.conceded) ?? 0;
-    const goalDiff = asNumber(r.goalsDiff ?? r.goal_diff ?? r.gd) ?? goalsFor - goalsAgainst;
-    const points = asNumber(r.points ?? r.pts) ?? won * 3 + drawn;
-    const formRaw = asString(r.form);
-    const form = formRaw
-      ? formRaw
-          .replace(/[^WDLGMBwdlgmb]/g, '')
-          .toUpperCase()
-          .split('')
-          .slice(-5)
-      : Array.isArray(r.form)
-      ? (r.form as unknown[]).map((f) => String(f).toUpperCase()).slice(-5)
-      : undefined;
+    const played = statMap.get('gamesPlayed') ?? 0;
+    const won = statMap.get('wins') ?? 0;
+    const drawn = statMap.get('ties') ?? 0;
+    const lost = statMap.get('losses') ?? 0;
+    const goalsFor = statMap.get('pointsFor') ?? 0;
+    const goalsAgainst = statMap.get('pointsAgainst') ?? 0;
+    const goalDiff = statMap.get('pointDifferential') ?? goalsFor - goalsAgainst;
+    const points = statMap.get('points') ?? won * 3 + drawn;
+    const rank = statMap.get('rank') ?? i + 1;
 
     rows.push({
-      rank: asNumber(r.rank ?? r.position ?? r.pos) ?? i + 1,
-      teamId: asString(teamRec?.id ?? r.team_id) || '',
-      teamName,
-      teamLogo: safeHttpUrl(teamRec?.logo ?? r.team_logo ?? r.logo),
+      rank,
+      teamId: asString(team?.id) || '',
+      teamName: name,
+      teamLogo: safeHttpUrl(asRecord(asArray(team?.logos)[0])?.href ?? team?.logo),
       played,
       won,
       drawn,
@@ -823,100 +759,236 @@ function normalizeStandings(payload: unknown): {
       goalsAgainst,
       goalDiff,
       points,
-      form,
-      description: asString(r.description ?? r.note),
     });
   }
 
-  return { leagueName, season, rows };
+  rows.sort((a, b) => a.rank - b.rank || b.points - a.points || b.goalDiff - a.goalDiff);
+
+  return {
+    leagueName: leagueDef?.name || asString(root.name),
+    season,
+    rows,
+  };
 }
 
-async function callUpstream(
+// ============================================================
+// Optional Upgraded Provider: live-football-api.com (when key set)
+// ============================================================
+
+function extractCredits(payload: unknown): number | null {
+  const rec = asRecord(payload);
+  if (!rec) return null;
+  return (
+    asNumber(rec.credits_remaining) ??
+    asNumber(rec.remaining_credits) ??
+    asNumber(asRecord(rec.meta)?.credits_remaining)
+  );
+}
+
+function classifyLfaStatus(
+  rawStatusInput: string | undefined,
+  minuteInput: string | undefined,
+  kickoffTime: string | null
+): { status: MatchStatus; statusText: string; rawStatus: string } {
+  const raw = (rawStatusInput || '').trim();
+  const upper = raw.toUpperCase();
+  const minClean = (minuteInput || '').replace(/['\s]+/g, '');
+
+  if (upper === 'HT' || upper === 'HALF TIME' || upper === 'HALFTIME' || upper === 'BT') {
+    return { status: 'ht', statusText: 'İY', rawStatus: raw || 'HT' };
+  }
+  if (
+    upper === 'FT' ||
+    upper === 'AET' ||
+    upper === 'PEN' ||
+    upper === 'FINISHED' ||
+    upper === 'ENDED' ||
+    upper === 'FULL TIME'
+  ) {
+    return {
+      status: 'ft',
+      statusText: upper === 'AET' ? 'UZ' : upper === 'PEN' ? 'PEN' : 'MS',
+      rawStatus: raw || 'FT',
+    };
+  }
+  if (upper === 'PST' || upper === 'POSTPONED' || upper === 'SUSP' || upper === 'INT') {
+    return { status: 'postponed', statusText: 'Ert.', rawStatus: raw || 'PST' };
+  }
+  if (upper === 'CANC' || upper === 'CANCELLED' || upper === 'ABD') {
+    return { status: 'cancelled', statusText: 'İpt.', rawStatus: raw || 'CANC' };
+  }
+  if (
+    upper === 'LIVE' ||
+    upper === 'IN PLAY' ||
+    upper === 'INPLAY' ||
+    upper === '1H' ||
+    upper === '2H' ||
+    upper === 'ET' ||
+    /^\d{1,3}(\+\d{1,2})?'?$/.test(upper)
+  ) {
+    const displayMin = minClean
+      ? `${minClean}'`
+      : /^\d{1,3}(\+\d{1,2})?'?$/.test(upper)
+      ? `${upper.replace("'", '')}'`
+      : 'Canlı';
+    return { status: 'live', statusText: displayMin, rawStatus: raw || 'LIVE' };
+  }
+  if (upper === 'NS' || upper === 'SCHEDULED' || upper === 'UPCOMING' || upper === '') {
+    return { status: 'upcoming', statusText: kickoffTime || 'Planlı', rawStatus: raw || 'NS' };
+  }
+  return { status: 'other', statusText: raw || '—', rawStatus: raw };
+}
+
+function normalizeLfaTeam(raw: unknown, fallbackName = 'Takım') {
+  const rec = asRecord(raw);
+  if (!rec) return { id: '', name: asString(raw) || fallbackName };
+  return {
+    id: asString(rec.id ?? rec.team_id) || '',
+    name: asString(rec.name ?? rec.team_name ?? rec.short_name) || fallbackName,
+    logo: safeHttpUrl(rec.logo ?? rec.badge ?? rec.image ?? rec.crest),
+  };
+}
+
+function normalizeLfaMatch(
+  raw: unknown,
+  fallbackLeague: { id?: string; name?: string; country?: string; logo?: string } = {},
+  timeZone = DEFAULT_TIMEZONE,
+  dateHint?: string
+): MatchSummary | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const id = asString(rec.id ?? rec.match_id ?? rec.fixture_id);
+  if (!id) return null;
+
+  const leagueRec = asRecord(rec.league ?? rec.competition);
+  const home = normalizeLfaTeam(
+    rec.home ?? rec.home_team ?? asRecord(rec.teams)?.home,
+    asString(rec.home_name) || 'Ev Sahibi'
+  );
+  const away = normalizeLfaTeam(
+    rec.away ?? rec.away_team ?? asRecord(rec.teams)?.away,
+    asString(rec.away_name) || 'Deplasman'
+  );
+  const scoreRec = asRecord(rec.score ?? rec.goals);
+  const kickoffIso = asString(rec.kickoff ?? rec.date ?? rec.start_time) || null;
+  const timeField = asString(rec.time ?? rec.match_time);
+  const kickoffTime = formatTimeFromIso(kickoffIso || timeField, timeZone, dateHint);
+  const minuteRaw = asString(rec.minute ?? rec.elapsed ?? asRecord(rec.status)?.elapsed);
+  const statusRaw = asString(asRecord(rec.status)?.short ?? rec.status ?? rec.match_status);
+  const { status, statusText, rawStatus } = classifyLfaStatus(statusRaw, minuteRaw, kickoffTime);
+
+  return {
+    id,
+    leagueId: asString(leagueRec?.id ?? rec.league_id ?? fallbackLeague.id) || 'other',
+    leagueName: asString(leagueRec?.name ?? rec.league_name ?? fallbackLeague.name) || 'Diğer Ligler',
+    leagueCountry: asString(leagueRec?.country ?? rec.country ?? fallbackLeague.country),
+    leagueLogo: safeHttpUrl(leagueRec?.logo ?? rec.league_logo ?? fallbackLeague.logo),
+    round: asString(leagueRec?.round ?? rec.round),
+    status,
+    statusText,
+    rawStatus,
+    minute: minuteRaw || null,
+    kickoffTime,
+    kickoffIso,
+    venue: asString(asRecord(rec.venue)?.name ?? rec.venue) || null,
+    home,
+    away,
+    score: {
+      home: status === 'upcoming' ? null : asNumber(scoreRec?.home ?? rec.home_score),
+      away: status === 'upcoming' ? null : asNumber(scoreRec?.away ?? rec.away_score),
+      htHome: asNumber(asRecord(scoreRec?.halftime)?.home ?? rec.ht_home),
+      htAway: asNumber(asRecord(scoreRec?.halftime)?.away ?? rec.ht_away),
+    },
+  };
+}
+
+function extractLfaMatches(payload: unknown, timeZone: string, dateHint?: string): MatchSummary[] {
+  const rec = asRecord(payload);
+  const dataNode = asRecord(rec?.data) ?? rec;
+  const list =
+    (Array.isArray(dataNode?.matches) && dataNode.matches) ||
+    (Array.isArray(dataNode?.fixtures) && dataNode.fixtures) ||
+    (Array.isArray(rec?.data) && rec.data) ||
+    [];
+  const out: MatchSummary[] = [];
+  for (const item of list) {
+    const ir = asRecord(item);
+    if (ir && Array.isArray(ir.matches)) {
+      const meta = {
+        id: asString(ir.league_id ?? ir.id),
+        name: asString(ir.league_name ?? ir.name),
+        country: asString(ir.country),
+        logo: safeHttpUrl(ir.logo ?? ir.league_logo),
+      };
+      for (const sub of ir.matches) {
+        const m = normalizeLfaMatch(sub, meta, timeZone, dateHint);
+        if (m) out.push(m);
+      }
+    } else {
+      const m = normalizeLfaMatch(item, {}, timeZone, dateHint);
+      if (m) out.push(m);
+    }
+  }
+  return out;
+}
+
+async function callLfaUpstream(
   endpoint: string,
   params: Record<string, string>,
   cacheKey: string,
   ttlMs: number
 ): Promise<
-  | { ok: true; data: unknown; fromCache: boolean }
+  | { ok: true; data: unknown }
   | { ok: false; status: number; code: string; message: string }
 > {
-  const apiKey = getApiKey();
+  const apiKey = getLfaApiKey();
   if (!apiKey) {
     return {
       ok: false,
       status: 503,
       code: 'API_KEY_MISSING',
-      message:
-        'Canlı maç verileri için sunucu ortamında LIVE_FOOTBALL_API_KEY tanımlanmalıdır.',
+      message: 'LIVE_FOOTBALL_API_KEY tanımlı değil.',
     };
   }
-
   const cached = getCached(cacheKey);
-  if (cached) {
-    return { ok: true, data: cached, fromCache: true };
-  }
+  if (cached) return { ok: true, data: cached };
 
-  const url = new URL(`${UPSTREAM_BASE}/${endpoint}`);
+  const url = new URL(`${LFA_BASE}/${endpoint}`);
   url.searchParams.set('api_key', apiKey);
   for (const [k, v] of Object.entries(params)) {
     if (v) url.searchParams.set(k, v);
   }
-
   try {
     const response = await fetch(url.toString(), {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-
-    const text = await response.text();
-    let json: unknown = null;
-    try {
-      json = JSON.parse(text);
-    } catch {
+    const json = await response.json();
+    const jr = asRecord(json);
+    if (!response.ok || jr?.success === false) {
       return {
         ok: false,
-        status: 502,
-        code: 'UPSTREAM_ERROR',
-        message: 'Veri sağlayıcısından geçersiz yanıt alındı.',
+        status: response.status >= 400 ? response.status : 502,
+        code: response.status === 429 ? 'RATE_LIMIT' : 'UPSTREAM_ERROR',
+        message: asString(jr?.message ?? jr?.error) || 'Canlı veri sağlayıcısından yanıt alınamadı.',
       };
     }
-
-    const jsonRec = asRecord(json);
-    if (!response.ok || jsonRec?.success === false) {
-      const status =
-        response.status === 429
-          ? 429
-          : response.status === 401 || response.status === 403
-          ? 502
-          : response.status >= 400
-          ? response.status
-          : 502;
-      const upstreamMsg = asString(jsonRec?.message ?? jsonRec?.error);
-      return {
-        ok: false,
-        status,
-        code: status === 429 ? 'RATE_LIMIT' : 'UPSTREAM_ERROR',
-        message:
-          upstreamMsg ||
-          'Canlı maç verisi alınamadı. API anahtarınızı ve kredi bakiyenizi kontrol edin.',
-      };
-    }
-
     setCached(cacheKey, json, ttlMs);
-    return { ok: true, data: json, fromCache: false };
-  } catch (err) {
-    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    return { ok: true, data: json };
+  } catch {
     return {
       ok: false,
-      status: isTimeout ? 504 : 502,
+      status: 502,
       code: 'UPSTREAM_ERROR',
-      message: isTimeout
-        ? 'Canlı veri sağlayıcısı zaman aşımına uğradı. Lütfen tekrar deneyin.'
-        : 'live-football-api.com bağlantısı kurulamadı. Lütfen tekrar deneyin.',
+      message: 'live-football-api.com bağlantısı kurulamadı.',
     };
   }
 }
+
+// ============================================================
+// Express Application
+// ============================================================
 
 export const app = express();
 app.disable('x-powered-by');
@@ -926,276 +998,480 @@ app.use((_req, res, next) => {
   next();
 });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      configured: Boolean(getApiKey()),
-      provider: 'live-football-api.com',
-      defaultTimezone: DEFAULT_TIMEZONE,
-    });
+app.get('/api/health', (_req: Request, res: Response) => {
+  const provider = getActiveProvider();
+  res.json({
+    configured: true,
+    provider,
+    providerLabel:
+      provider === 'live-football-api'
+        ? 'live-football-api.com'
+        : 'Canlı Futbol Veri Akışı (Açık API)',
+    defaultTimezone: DEFAULT_TIMEZONE,
+    liveFootballApiConfigured: Boolean(getLfaApiKey()),
   });
+});
 
-  app.get('/api/matches', async (req: Request, res: Response) => {
-    const tzRaw = typeof req.query.timezone === 'string' ? req.query.timezone.trim() : DEFAULT_TIMEZONE;
-    const timezone = isValidTimezone(tzRaw) ? tzRaw : DEFAULT_TIMEZONE;
+app.get('/api/matches', async (req: Request, res: Response) => {
+  const tzRaw = typeof req.query.timezone === 'string' ? req.query.timezone.trim() : DEFAULT_TIMEZONE;
+  const timezone = isValidTimezone(tzRaw) ? tzRaw : DEFAULT_TIMEZONE;
+  const dateRaw =
+    typeof req.query.date === 'string' && req.query.date.trim()
+      ? req.query.date.trim()
+      : getTodayDateString(timezone);
 
-    const dateRaw =
-      typeof req.query.date === 'string' && req.query.date.trim()
-        ? req.query.date.trim()
-        : getTodayDateString(timezone);
+  if (!isValidDate(dateRaw)) {
+    res.status(400).json({
+      ok: false,
+      code: 'INVALID_PARAM',
+      message: 'Geçersiz tarih biçimi (YYYY-AA-GG bekleniyor).',
+    });
+    return;
+  }
 
-    if (!isValidDate(dateRaw)) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_PARAM',
-        message: 'Geçersiz tarih biçimi (YYYY-AA-GG bekleniyor).',
-      });
-      return;
-    }
+  const today = getTodayDateString(timezone);
+  const ttlMs = dateRaw === today ? 15_000 : 5 * 60_000;
 
-    const langRaw = typeof req.query.lang === 'string' ? req.query.lang.trim() : 'tr';
-    const lang = langRaw === 'en' ? 'en' : 'tr';
-    const today = getTodayDateString(timezone);
-    const ttlMs = dateRaw === today ? 15_000 : 5 * 60_000;
-    const cacheKey = `matches:${dateRaw}:${timezone}:${lang}`;
-
-    const result = await callUpstream(
+  if (useLfaProvider()) {
+    const lfaResult = await callLfaUpstream(
       'matches',
-      { date: dateRaw, lang, timezone },
-      cacheKey,
+      { date: dateRaw, lang: 'tr', timezone },
+      `lfa:matches:${dateRaw}:${timezone}`,
       ttlMs
     );
-
-    if (!result.ok) {
-      res.status(result.status).json({
-        ok: false,
-        code: result.code,
-        message: result.message,
-        status: result.status,
+    if (lfaResult.ok) {
+      res.json({
+        ok: true,
+        provider: 'live-football-api',
+        date: dateRaw,
+        timezone,
+        fetchedAt: new Date().toISOString(),
+        creditsRemaining: extractCredits(lfaResult.data),
+        matches: extractLfaMatches(lfaResult.data, timezone, dateRaw),
       });
       return;
     }
+  }
 
-    const matches = extractMatchesArray(result.data, timezone);
+  const forceFresh = req.query.fresh === '1';
+
+  // Primary keyless real-time provider: ESPN public soccer API
+  const compactDate = dateRaw.replace(/-/g, '');
+  const cacheKey = `espn:matches:${compactDate}:${timezone}`;
+  const cachedEntry = getCachedEntry(cacheKey);
+  const ageMs = cachedEntry ? Date.now() - Date.parse(cachedEntry.fetchedAt) : Infinity;
+  if (cachedEntry && (!forceFresh || ageMs < 5_000)) {
     res.json({
       ok: true,
+      provider: 'espn-public',
       date: dateRaw,
       timezone,
-      fetchedAt: new Date().toISOString(),
-      creditsRemaining: extractCredits(result.data),
-      matches,
+      fetchedAt: cachedEntry.fetchedAt,
+      creditsRemaining: null,
+      matches: cachedEntry.data as MatchSummary[],
     });
-  });
+    return;
+  }
 
-  app.get('/api/leagues', async (_req: Request, res: Response) => {
-    const result = await callUpstream(
-      'leagues',
-      { lang: 'tr' },
-      'leagues:tr',
-      60 * 60_000
-    );
-    if (!result.ok) {
-      res.status(result.status).json({
-        ok: false,
-        code: result.code,
-        message: result.message,
-        status: result.status,
-      });
-      return;
-    }
-    res.json({
-      ok: true,
-      fetchedAt: new Date().toISOString(),
-      creditsRemaining: extractCredits(result.data),
-      leagues: normalizeLeagues(result.data),
-    });
-  });
+  const settled = await Promise.allSettled(
+    ESPN_LEAGUES.map(async (lg) => {
+      const url = `${ESPN_SITE_BASE}/${lg.slug}/scoreboard?dates=${compactDate}`;
+      const sbKey = `espn:sb:${lg.slug}:${compactDate}`;
+      if (forceFresh) cache.delete(sbKey);
+      const json = await fetchEspnJson(url, sbKey, ttlMs);
+      const root = asRecord(json);
+      const leagueLogo = safeHttpUrl(
+        asRecord(asArray(asRecord(asArray(root?.leagues)[0])?.logos)[0])?.href
+      );
+      const out: MatchSummary[] = [];
+      for (const ev of asArray(root?.events)) {
+        const m = normalizeEspnEvent(ev, lg, leagueLogo, timezone);
+        if (m) out.push(m);
+      }
+      return out;
+    })
+  );
 
-  app.get('/api/standings', async (req: Request, res: Response) => {
-    const leagueId = typeof req.query.league_id === 'string' ? req.query.league_id.trim() : '';
-    if (!isValidId(leagueId)) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_PARAM',
-        message: 'Geçerli bir lig kimliği gerekli.',
-      });
-      return;
+  const matches: MatchSummary[] = [];
+  let succeeded = 0;
+  for (const r of settled) {
+    if (r.status === 'fulfilled') {
+      succeeded++;
+      matches.push(...r.value);
     }
-    const season = typeof req.query.season === 'string' ? req.query.season.trim() : '';
-    const params: Record<string, string> = { league_id: leagueId, lang: 'tr' };
-    if (season && /^\d{4}(-\d{4})?$/.test(season)) {
-      params.season = season;
-    }
-    const result = await callUpstream(
-      'league_standings',
-      params,
-      `standings:${leagueId}:${params.season || 'current'}`,
-      5 * 60_000
-    );
-    if (!result.ok) {
-      res.status(result.status).json({
-        ok: false,
-        code: result.code,
-        message: result.message,
-        status: result.status,
-      });
-      return;
-    }
-    const normalized = normalizeStandings(result.data);
-    res.json({
-      ok: true,
-      leagueId,
-      leagueName: normalized.leagueName,
-      season: normalized.season,
-      rows: normalized.rows,
-      creditsRemaining: extractCredits(result.data),
-      fetchedAt: new Date().toISOString(),
-    });
-  });
+  }
 
-  app.get('/api/match/:matchId/details', async (req: Request, res: Response) => {
-    const matchId = req.params.matchId || '';
-    if (!isValidId(matchId)) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_PARAM',
-        message: 'Geçerli bir maç kimliği gerekli.',
-      });
-      return;
-    }
-    const result = await callUpstream(
-      'live_match_details',
-      { match_id: matchId, lang: 'tr' },
-      `details:${matchId}`,
-      15_000
-    );
-    if (!result.ok) {
-      res.status(result.status).json({
-        ok: false,
-        code: result.code,
-        message: result.message,
-        status: result.status,
-      });
-      return;
-    }
-    const rec = asRecord(result.data);
-    const dataNode = asRecord(rec?.data) ?? rec ?? {};
-    const matchRec = asRecord(dataNode.match ?? dataNode.fixture) ?? dataNode;
-    const match = normalizeMatch(matchRec, {}, DEFAULT_TIMEZONE);
-    const events = normalizeEvents(
-      dataNode,
-      match?.home.id || '',
-      match?.away.id || ''
-    );
-    const stats = normalizeStats(dataNode);
-
-    res.json({
-      ok: true,
-      matchId,
-      match,
-      events,
-      stats,
-      referee: asString(dataNode.referee ?? matchRec.referee) || null,
-      venue: asString(asRecord(dataNode.venue)?.name ?? dataNode.venue ?? match?.venue) || null,
-      attendance: asString(dataNode.attendance) || null,
-      creditsRemaining: extractCredits(result.data),
-      fetchedAt: new Date().toISOString(),
-    });
-  });
-
-  app.get('/api/match/:matchId/lineups', async (req: Request, res: Response) => {
-    const matchId = req.params.matchId || '';
-    if (!isValidId(matchId)) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_PARAM',
-        message: 'Geçerli bir maç kimliği gerekli.',
-      });
-      return;
-    }
-    const result = await callUpstream(
-      'lineups',
-      { match_id: matchId, lang: 'tr' },
-      `lineups:${matchId}`,
-      2 * 60_000
-    );
-    if (!result.ok) {
-      res.status(result.status).json({
-        ok: false,
-        code: result.code,
-        message: result.message,
-        status: result.status,
-      });
-      return;
-    }
-    const rec = asRecord(result.data);
-    const dataNode = asRecord(rec?.data) ?? rec ?? {};
-    let home: TeamLineup | null = null;
-    let away: TeamLineup | null = null;
-
-    if (Array.isArray(dataNode.lineups) && dataNode.lineups.length >= 2) {
-      home = normalizeTeamLineup(dataNode.lineups[0], 'Ev Sahibi');
-      away = normalizeTeamLineup(dataNode.lineups[1], 'Deplasman');
-    } else if (Array.isArray(rec?.data) && rec.data.length >= 2) {
-      home = normalizeTeamLineup(rec.data[0], 'Ev Sahibi');
-      away = normalizeTeamLineup(rec.data[1], 'Deplasman');
-    } else {
-      home = normalizeTeamLineup(dataNode.home ?? dataNode.home_team, 'Ev Sahibi');
-      away = normalizeTeamLineup(dataNode.away ?? dataNode.away_team, 'Deplasman');
-    }
-
-    res.json({
-      ok: true,
-      matchId,
-      home,
-      away,
-      creditsRemaining: extractCredits(result.data),
-      fetchedAt: new Date().toISOString(),
-    });
-  });
-
-  app.get('/api/match/:matchId/h2h', async (req: Request, res: Response) => {
-    const matchId = req.params.matchId || '';
-    if (!isValidId(matchId)) {
-      res.status(400).json({
-        ok: false,
-        code: 'INVALID_PARAM',
-        message: 'Geçerli bir maç kimliği gerekli.',
-      });
-      return;
-    }
-    const result = await callUpstream(
-      'h2h',
-      { match_id: matchId, lang: 'tr' },
-      `h2h:${matchId}`,
-      10 * 60_000
-    );
-    if (!result.ok) {
-      res.status(result.status).json({
-        ok: false,
-        code: result.code,
-        message: result.message,
-        status: result.status,
-      });
-      return;
-    }
-    const h2h = normalizeH2H(result.data);
-    res.json({
-      ok: true,
-      matchId,
-      summary: h2h.summary,
-      matches: h2h.matches,
-      creditsRemaining: extractCredits(result.data),
-      fetchedAt: new Date().toISOString(),
-    });
-  });
-
-  app.use('/api', (_req: Request, res: Response) => {
-    res.status(404).json({
+  if (succeeded === 0) {
+    res.status(502).json({
       ok: false,
-      code: 'NOT_FOUND',
-      message: 'API uç noktası bulunamadı.',
+      code: 'UPSTREAM_ERROR',
+      message: 'Canlı maç verileri şu anda alınamıyor. Lütfen kısa süre sonra tekrar deneyin.',
     });
+    return;
+  }
+
+  const fetchedAt = setCached(cacheKey, matches, ttlMs);
+  res.json({
+    ok: true,
+    provider: 'espn-public',
+    date: dateRaw,
+    timezone,
+    fetchedAt,
+    creditsRemaining: null,
+    matches,
   });
+});
+
+app.get('/api/leagues', async (_req: Request, res: Response) => {
+  if (useLfaProvider()) {
+    const lfaResult = await callLfaUpstream('leagues', { lang: 'tr' }, 'lfa:leagues:tr', 60 * 60_000);
+    if (lfaResult.ok) {
+      const rec = asRecord(lfaResult.data);
+      const dataNode = asRecord(rec?.data);
+      const list = asArray(dataNode?.leagues ?? rec?.data);
+      const leagues: LeagueItem[] = [];
+      for (const item of list) {
+        const lg = asRecord(item);
+        const nested = asRecord(lg?.league);
+        const id = asString(nested?.id ?? lg?.id ?? lg?.league_id);
+        const name = asString(nested?.name ?? lg?.name ?? lg?.league_name);
+        if (!id || !name) continue;
+        leagues.push({
+          id,
+          name,
+          country: asString(asRecord(lg?.country)?.name ?? lg?.country),
+          logo: safeHttpUrl(nested?.logo ?? lg?.logo),
+        });
+      }
+      if (leagues.length > 0) {
+        res.json({
+          ok: true,
+          provider: 'live-football-api',
+          fetchedAt: new Date().toISOString(),
+          creditsRemaining: extractCredits(lfaResult.data),
+          leagues,
+        });
+        return;
+      }
+    }
+  }
+
+  res.json({
+    ok: true,
+    provider: 'espn-public',
+    fetchedAt: new Date().toISOString(),
+    creditsRemaining: null,
+    leagues: ESPN_LEAGUES.map((l) => ({
+      id: l.slug,
+      name: l.name,
+      country: l.country,
+    })),
+  });
+});
+
+app.get('/api/standings', async (req: Request, res: Response) => {
+  const leagueId = typeof req.query.league_id === 'string' ? req.query.league_id.trim() : '';
+  if (!isValidId(leagueId)) {
+    res.status(400).json({
+      ok: false,
+      code: 'INVALID_PARAM',
+      message: 'Geçerli bir lig kimliği gerekli.',
+    });
+    return;
+  }
+
+  if (ESPN_LEAGUE_MAP.has(leagueId)) {
+    try {
+      const json = await fetchEspnJson(
+        `${ESPN_API_BASE}/${leagueId}/standings`,
+        `espn:standings:${leagueId}`,
+        5 * 60_000
+      );
+      const normalized = normalizeEspnStandings(json, leagueId);
+      res.json({
+        ok: true,
+        leagueId,
+        leagueName: normalized.leagueName,
+        season: normalized.season,
+        rows: normalized.rows,
+        creditsRemaining: null,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    } catch {
+      res.status(502).json({
+        ok: false,
+        code: 'UPSTREAM_ERROR',
+        message: 'Bu lig için puan durumu şu anda alınamıyor.',
+      });
+      return;
+    }
+  }
+
+  const lfaResult = await callLfaUpstream(
+    'league_standings',
+    { league_id: leagueId, lang: 'tr' },
+    `lfa:standings:${leagueId}`,
+    5 * 60_000
+  );
+  if (!lfaResult.ok) {
+    res.status(lfaResult.status).json({
+      ok: false,
+      code: lfaResult.code,
+      message: lfaResult.message,
+      status: lfaResult.status,
+    });
+    return;
+  }
+
+  const rec = asRecord(lfaResult.data);
+  const dataNode = asRecord(rec?.data) ?? {};
+  const rawRows = asArray(dataNode.standings ?? dataNode.table);
+  const rows: StandingRow[] = [];
+  for (let i = 0; i < rawRows.length; i++) {
+    const r = asRecord(rawRows[i]);
+    if (!r) continue;
+    const teamRec = asRecord(r.team);
+    const name = asString(teamRec?.name ?? r.team_name ?? r.name);
+    if (!name) continue;
+    const played = asNumber(r.played ?? asRecord(r.all)?.played) ?? 0;
+    const won = asNumber(r.won ?? r.win ?? asRecord(r.all)?.win) ?? 0;
+    const drawn = asNumber(r.drawn ?? r.draw ?? asRecord(r.all)?.draw) ?? 0;
+    const lost = asNumber(r.lost ?? r.lose ?? asRecord(r.all)?.lose) ?? 0;
+    const gf = asNumber(r.goals_for ?? r.gf) ?? 0;
+    const ga = asNumber(r.goals_against ?? r.ga) ?? 0;
+    rows.push({
+      rank: asNumber(r.rank ?? r.position) ?? i + 1,
+      teamId: asString(teamRec?.id ?? r.team_id) || '',
+      teamName: name,
+      teamLogo: safeHttpUrl(teamRec?.logo ?? r.team_logo),
+      played,
+      won,
+      drawn,
+      lost,
+      goalsFor: gf,
+      goalsAgainst: ga,
+      goalDiff: asNumber(r.goal_diff ?? r.gd) ?? gf - ga,
+      points: asNumber(r.points ?? r.pts) ?? won * 3 + drawn,
+    });
+  }
+  res.json({
+    ok: true,
+    leagueId,
+    leagueName: asString(dataNode.league_name),
+    season: asString(dataNode.season),
+    rows,
+    creditsRemaining: extractCredits(lfaResult.data),
+    fetchedAt: new Date().toISOString(),
+  });
+});
+
+async function handleEspnSummary(matchId: string) {
+  const parsed = parseEspnCompositeId(matchId);
+  if (!parsed) return null;
+  const leagueDef = ESPN_LEAGUE_MAP.get(parsed.slug);
+  if (!leagueDef) return null;
+  const json = await fetchEspnJson(
+    `${ESPN_SITE_BASE}/${parsed.slug}/summary?event=${parsed.eventId}`,
+    `espn:summary:${parsed.slug}:${parsed.eventId}`,
+    20_000
+  );
+  return normalizeEspnSummary(json, leagueDef, parsed.eventId, DEFAULT_TIMEZONE);
+}
+
+app.get('/api/match/:matchId/details', async (req: Request, res: Response) => {
+  const matchId = req.params.matchId || '';
+  if (!isValidId(matchId)) {
+    res.status(400).json({ ok: false, code: 'INVALID_PARAM', message: 'Geçerli bir maç kimliği gerekli.' });
+    return;
+  }
+
+  if (matchId.includes('__')) {
+    try {
+      const summary = await handleEspnSummary(matchId);
+      if (!summary) {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: 'Maç bulunamadı.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        matchId,
+        match: summary.match,
+        events: summary.events,
+        stats: summary.stats,
+        referee: summary.referee,
+        venue: summary.venue,
+        attendance: summary.attendance,
+        creditsRemaining: null,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    } catch {
+      res.status(502).json({
+        ok: false,
+        code: 'UPSTREAM_ERROR',
+        message: 'Maç detayları şu anda alınamıyor.',
+      });
+      return;
+    }
+  }
+
+  const lfaResult = await callLfaUpstream(
+    'live_match_details',
+    { match_id: matchId, lang: 'tr' },
+    `lfa:details:${matchId}`,
+    15_000
+  );
+  if (!lfaResult.ok) {
+    res.status(lfaResult.status).json({
+      ok: false,
+      code: lfaResult.code,
+      message: lfaResult.message,
+      status: lfaResult.status,
+    });
+    return;
+  }
+  const rec = asRecord(lfaResult.data);
+  const dataNode = asRecord(rec?.data) ?? {};
+  const match = normalizeLfaMatch(asRecord(dataNode.match) ?? dataNode, {}, DEFAULT_TIMEZONE);
+  res.json({
+    ok: true,
+    matchId,
+    match,
+    events: [],
+    stats: [],
+    referee: asString(dataNode.referee) || null,
+    venue: asString(dataNode.venue ?? match?.venue) || null,
+    attendance: asString(dataNode.attendance) || null,
+    creditsRemaining: extractCredits(lfaResult.data),
+    fetchedAt: new Date().toISOString(),
+  });
+});
+
+app.get('/api/match/:matchId/lineups', async (req: Request, res: Response) => {
+  const matchId = req.params.matchId || '';
+  if (!isValidId(matchId)) {
+    res.status(400).json({ ok: false, code: 'INVALID_PARAM', message: 'Geçerli bir maç kimliği gerekli.' });
+    return;
+  }
+
+  if (matchId.includes('__')) {
+    try {
+      const summary = await handleEspnSummary(matchId);
+      if (!summary) {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: 'Maç bulunamadı.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        matchId,
+        home: summary.lineups.home,
+        away: summary.lineups.away,
+        creditsRemaining: null,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    } catch {
+      res.status(502).json({
+        ok: false,
+        code: 'UPSTREAM_ERROR',
+        message: 'Kadrolar şu anda alınamıyor.',
+      });
+      return;
+    }
+  }
+
+  const lfaResult = await callLfaUpstream(
+    'lineups',
+    { match_id: matchId, lang: 'tr' },
+    `lfa:lineups:${matchId}`,
+    2 * 60_000
+  );
+  if (!lfaResult.ok) {
+    res.status(lfaResult.status).json({
+      ok: false,
+      code: lfaResult.code,
+      message: lfaResult.message,
+      status: lfaResult.status,
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    matchId,
+    home: null,
+    away: null,
+    creditsRemaining: extractCredits(lfaResult.data),
+    fetchedAt: new Date().toISOString(),
+  });
+});
+
+app.get('/api/match/:matchId/h2h', async (req: Request, res: Response) => {
+  const matchId = req.params.matchId || '';
+  if (!isValidId(matchId)) {
+    res.status(400).json({ ok: false, code: 'INVALID_PARAM', message: 'Geçerli bir maç kimliği gerekli.' });
+    return;
+  }
+
+  if (matchId.includes('__')) {
+    try {
+      const summary = await handleEspnSummary(matchId);
+      if (!summary) {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: 'Maç bulunamadı.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        matchId,
+        summary: { homeWins: 0, draws: 0, awayWins: 0, total: 0 },
+        matches: [],
+        teamForms: summary.teamForms,
+        creditsRemaining: null,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    } catch {
+      res.status(502).json({
+        ok: false,
+        code: 'UPSTREAM_ERROR',
+        message: 'Form ve rekabet verileri şu anda alınamıyor.',
+      });
+      return;
+    }
+  }
+
+  const lfaResult = await callLfaUpstream(
+    'h2h',
+    { match_id: matchId, lang: 'tr' },
+    `lfa:h2h:${matchId}`,
+    10 * 60_000
+  );
+  if (!lfaResult.ok) {
+    res.status(lfaResult.status).json({
+      ok: false,
+      code: lfaResult.code,
+      message: lfaResult.message,
+      status: lfaResult.status,
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    matchId,
+    summary: { homeWins: 0, draws: 0, awayWins: 0, total: 0 },
+    matches: [],
+    creditsRemaining: extractCredits(lfaResult.data),
+    fetchedAt: new Date().toISOString(),
+  });
+});
+
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({
+    ok: false,
+    code: 'NOT_FOUND',
+    message: 'API uç noktası bulunamadı.',
+  });
+});
 
 export default app;
 

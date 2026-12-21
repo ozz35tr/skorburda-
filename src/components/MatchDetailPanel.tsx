@@ -508,8 +508,8 @@ export function MatchDetailPanel({
         )}
 
         {!loading && !error && tab === 'h2h' && (
-          <div className="p-4 space-y-4">
-            {h2h && h2h.matches.length > 0 ? (
+          <div className="p-4 space-y-5">
+            {h2h && h2h.matches.length > 0 && (
               <>
                 <div className="grid grid-cols-3 border border-neutral-200 dark:border-neutral-800 rounded-md divide-x divide-neutral-200 dark:divide-neutral-800 text-center py-3">
                   <div>
@@ -564,9 +564,64 @@ export function MatchDetailPanel({
                   ))}
                 </ul>
               </>
-            ) : (
+            )}
+
+            {h2h && h2h.teamForms && h2h.teamForms.length > 0 && (
+              <div className="space-y-5">
+                {h2h.teamForms.map((tf) => (
+                  <div key={tf.teamName} className="space-y-2">
+                    <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-2">
+                      <h3 className="text-sm font-semibold text-neutral-950 dark:text-white">
+                        {tf.teamName}
+                      </h3>
+                      <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                        Son {tf.matches.length} maç
+                      </span>
+                    </div>
+                    <ul className="divide-y divide-neutral-100 dark:divide-neutral-800/70">
+                      {tf.matches.map((fm) => {
+                        const resMeta =
+                          fm.result === 'W'
+                            ? { text: 'G', cls: 'bg-[#137a4b] text-white' }
+                            : fm.result === 'D'
+                            ? { text: 'B', cls: 'bg-neutral-400 dark:bg-neutral-600 text-white' }
+                            : fm.result === 'L'
+                            ? { text: 'M', cls: 'bg-[#d92b3a] text-white' }
+                            : null;
+                        return (
+                          <li key={fm.id} className="py-2 flex items-center gap-2.5 text-xs">
+                            <span className="font-mono tabular-nums text-neutral-400 shrink-0 w-[72px]">
+                              {fm.date}
+                            </span>
+                            <span className="flex-1 min-w-0 truncate text-neutral-800 dark:text-neutral-200">
+                              {fm.homeName} — {fm.awayName}
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-neutral-950 dark:text-white shrink-0">
+                              {fm.homeScore !== null && fm.awayScore !== null
+                                ? `${fm.homeScore}-${fm.awayScore}`
+                                : '—'}
+                            </span>
+                            {resMeta && (
+                              <span
+                                className={`w-5 h-5 rounded-sm text-[10px] font-bold inline-flex items-center justify-center shrink-0 ${resMeta.cls}`}
+                              >
+                                {resMeta.text}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(!h2h ||
+              (h2h.matches.length === 0 &&
+                (!h2h.teamForms || h2h.teamForms.length === 0))) && (
               <p className="py-10 text-center text-sm text-neutral-500 dark:text-neutral-400">
-                İkili rekabet geçmişi bulunamadı.
+                İkili rekabet veya form geçmişi bulunamadı.
               </p>
             )}
           </div>

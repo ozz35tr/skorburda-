@@ -137,7 +137,12 @@ export default function App() {
       setErrorCode(null);
 
       try {
-        const res = await fetchMatches(dateIso, 'Europe/Istanbul', controller.signal);
+        const res = await fetchMatches(
+          dateIso,
+          'Europe/Istanbul',
+          controller.signal,
+          mode === 'refresh'
+        );
         setMatches(res.matches);
         setLastFetchedAt(res.fetchedAt);
         setSelectedMatch((prev) => {

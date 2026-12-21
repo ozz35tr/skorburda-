@@ -65,9 +65,11 @@ export function fetchApiStatus(signal?: AbortSignal): Promise<ApiStatusResponse>
 export function fetchMatches(
   date: string,
   timezone = 'Europe/Istanbul',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fresh = false
 ): Promise<MatchesPayload> {
   const params = new URLSearchParams({ date, timezone, lang: 'tr' });
+  if (fresh) params.set('fresh', '1');
   return requestJson<MatchesPayload>(`/api/matches?${params.toString()}`, signal);
 }
 

@@ -11,10 +11,14 @@ export type NavTab = 'scores' | 'live' | 'leagues' | 'favorites';
 
 export type MatchFilter = 'all' | 'live' | 'upcoming' | 'ft';
 
+export type DataProviderId = 'espn-public' | 'live-football-api';
+
 export interface ApiStatusResponse {
   configured: boolean;
-  provider: string;
+  provider: DataProviderId;
+  providerLabel: string;
   defaultTimezone: string;
+  liveFootballApiConfigured: boolean;
 }
 
 export interface ApiErrorPayload {
@@ -64,6 +68,7 @@ export interface MatchSummary {
 
 export interface MatchesPayload {
   ok: true;
+  provider: DataProviderId;
   date: string;
   timezone: string;
   fetchedAt: string;
@@ -82,6 +87,7 @@ export interface LeagueItem {
 
 export interface LeaguesPayload {
   ok: true;
+  provider: DataProviderId;
   fetchedAt: string;
   creditsRemaining: number | null;
   leagues: LeagueItem[];
@@ -163,6 +169,12 @@ export interface H2HMatch {
   awayName: string;
   homeScore: number | null;
   awayScore: number | null;
+  result?: 'W' | 'D' | 'L';
+}
+
+export interface TeamFormGroup {
+  teamName: string;
+  matches: H2HMatch[];
 }
 
 export interface H2HPayload {
@@ -175,6 +187,7 @@ export interface H2HPayload {
     total: number;
   };
   matches: H2HMatch[];
+  teamForms?: TeamFormGroup[];
   creditsRemaining: number | null;
   fetchedAt: string;
 }
