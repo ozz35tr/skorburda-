@@ -1,0 +1,207 @@
+export type MatchStatus =
+  | 'live'
+  | 'ht'
+  | 'ft'
+  | 'upcoming'
+  | 'postponed'
+  | 'cancelled'
+  | 'other';
+
+export type NavTab = 'scores' | 'live' | 'leagues' | 'favorites';
+
+export type MatchFilter = 'all' | 'live' | 'upcoming' | 'ft';
+
+export interface ApiStatusResponse {
+  configured: boolean;
+  provider: string;
+  defaultTimezone: string;
+}
+
+export interface ApiErrorPayload {
+  ok: false;
+  code: 'API_KEY_MISSING' | 'UPSTREAM_ERROR' | 'INVALID_PARAM' | 'RATE_LIMIT' | 'NOT_FOUND';
+  message: string;
+  status?: number;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  logo?: string;
+}
+
+export interface MatchScore {
+  home: number | null;
+  away: number | null;
+  htHome?: number | null;
+  htAway?: number | null;
+  penHome?: number | null;
+  penAway?: number | null;
+}
+
+export interface MatchSummary {
+  id: string;
+  leagueId: string;
+  leagueName: string;
+  leagueCountry?: string;
+  leagueLogo?: string;
+  round?: string;
+  status: MatchStatus;
+  statusText: string;
+  rawStatus: string;
+  minute?: string | null;
+  kickoffTime?: string | null;
+  kickoffIso?: string | null;
+  venue?: string | null;
+  home: TeamSummary;
+  away: TeamSummary;
+  score: MatchScore;
+  redCards?: {
+    home: number;
+    away: number;
+  };
+}
+
+export interface MatchesPayload {
+  ok: true;
+  date: string;
+  timezone: string;
+  fetchedAt: string;
+  creditsRemaining: number | null;
+  matches: MatchSummary[];
+}
+
+export interface LeagueItem {
+  id: string;
+  name: string;
+  country?: string;
+  logo?: string;
+  type?: string;
+  season?: string;
+}
+
+export interface LeaguesPayload {
+  ok: true;
+  fetchedAt: string;
+  creditsRemaining: number | null;
+  leagues: LeagueItem[];
+}
+
+export type MatchEventType =
+  | 'goal'
+  | 'own_goal'
+  | 'penalty'
+  | 'missed_penalty'
+  | 'yellow'
+  | 'red'
+  | 'yellow_red'
+  | 'sub'
+  | 'var'
+  | 'other';
+
+export interface MatchEvent {
+  id: string;
+  minute: string;
+  side: 'home' | 'away' | 'neutral';
+  type: MatchEventType;
+  player: string;
+  assist?: string;
+  detail?: string;
+}
+
+export interface MatchStat {
+  label: string;
+  home: string;
+  away: string;
+  homePct: number;
+  awayPct: number;
+}
+
+export interface MatchDetailsPayload {
+  ok: true;
+  matchId: string;
+  match: MatchSummary | null;
+  events: MatchEvent[];
+  stats: MatchStat[];
+  referee?: string | null;
+  venue?: string | null;
+  attendance?: string | null;
+  creditsRemaining: number | null;
+  fetchedAt: string;
+}
+
+export interface LineupPlayer {
+  id?: string;
+  name: string;
+  number?: string;
+  position?: string;
+  grid?: string;
+}
+
+export interface TeamLineup {
+  name: string;
+  formation?: string;
+  coach?: string;
+  starting: LineupPlayer[];
+  substitutes: LineupPlayer[];
+}
+
+export interface LineupsPayload {
+  ok: true;
+  matchId: string;
+  home: TeamLineup | null;
+  away: TeamLineup | null;
+  creditsRemaining: number | null;
+  fetchedAt: string;
+}
+
+export interface H2HMatch {
+  id: string;
+  date: string;
+  league?: string;
+  homeName: string;
+  awayName: string;
+  homeScore: number | null;
+  awayScore: number | null;
+}
+
+export interface H2HPayload {
+  ok: true;
+  matchId: string;
+  summary: {
+    homeWins: number;
+    draws: number;
+    awayWins: number;
+    total: number;
+  };
+  matches: H2HMatch[];
+  creditsRemaining: number | null;
+  fetchedAt: string;
+}
+
+export interface StandingRow {
+  rank: number;
+  teamId: string;
+  teamName: string;
+  teamLogo?: string;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  goalDiff: number;
+  points: number;
+  form?: string[];
+  description?: string;
+}
+
+export interface StandingsPayload {
+  ok: true;
+  leagueId: string;
+  leagueName?: string;
+  season?: string;
+  rows: StandingRow[];
+  creditsRemaining: number | null;
+  fetchedAt: string;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Skorburda",
+  "description": "Canlı futbol maç skorları, anlık maç olayları, istatistikler, kadrolar, ikili rekabet ve puan durumları — live-football-api.com veri kaynağı ile.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
