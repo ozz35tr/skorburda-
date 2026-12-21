@@ -918,14 +918,13 @@ async function callUpstream(
   }
 }
 
-async function startServer() {
-  const app = express();
-  app.disable('x-powered-by');
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
-    next();
-  });
+export const app = express();
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
+  next();
+});
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -1198,6 +1197,9 @@ async function startServer() {
     });
   });
 
+export default app;
+
+async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');
 
@@ -1221,7 +1223,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Sunucu başlatılamadı:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Sunucu başlatılamadı:', err);
+    process.exit(1);
+  });
+}
