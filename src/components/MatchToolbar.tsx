@@ -118,7 +118,7 @@ export function MatchToolbar({
         )}
 
         <div className="py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-neutral-100 dark:bg-neutral-900 rounded-md overflow-x-auto no-scrollbar w-fit max-w-full">
+          <div className="grid grid-cols-4 sm:flex sm:items-center gap-1 p-1 bg-neutral-100 dark:bg-neutral-900 rounded-md w-full sm:w-fit">
             {filterButtons.map((btn) => {
               const isActive = filter === btn.id;
               return (
@@ -126,7 +126,7 @@ export function MatchToolbar({
                   key={btn.id}
                   type="button"
                   onClick={() => onChangeFilter(btn.id)}
-                  className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] ${
+                  className={`px-2 sm:px-3 py-1.5 text-xs sm:text-sm font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] ${
                     isActive
                       ? btn.id === 'live'
                         ? 'bg-[#d92b3a] text-white shadow-xs'
@@ -152,7 +152,7 @@ export function MatchToolbar({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
-            <div className="relative flex-1 sm:w-64 sm:flex-none min-w-[180px]">
+            <div className="relative flex-1 sm:w-64 sm:flex-none min-w-0">
               <Search
                 className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"

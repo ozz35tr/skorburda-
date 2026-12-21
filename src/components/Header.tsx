@@ -22,8 +22,8 @@ export function Header({
   isRefreshing,
 }: HeaderProps) {
   return (
-    <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0b0f12]/95 backdrop-blur-sm border-b border-neutral-200 dark:border-neutral-800">
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
+    <header className="sticky top-0 z-30 w-full bg-white dark:bg-[#0b0f12] border-b border-neutral-200 dark:border-neutral-800 pt-[env(safe-area-inset-top)]">
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 md:gap-8">
         <a
           href="#skorlar"
           onClick={(e) => {
@@ -40,7 +40,15 @@ export function Header({
             aria-hidden="true"
             className="shrink-0 text-[#137a4b] dark:text-emerald-400"
           >
-            <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.75" fill="currentColor" fillOpacity="0.1" />
+            <circle
+              cx="12"
+              cy="12"
+              r="10"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              fill="currentColor"
+              fillOpacity="0.1"
+            />
             <polygon
               points="12,7.3 15.9,10.1 14.4,14.7 9.6,14.7 8.1,10.1"
               fill="currentColor"
@@ -57,7 +65,7 @@ export function Header({
 
         <nav
           aria-label="Ana gezinme"
-          className="flex items-center gap-4 sm:gap-7 overflow-x-auto no-scrollbar"
+          className="hidden md:flex items-center gap-7"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = activeTab === item.id;
@@ -102,6 +110,38 @@ export function Header({
           </button>
         </div>
       </div>
+
+      <nav
+        aria-label="Mobil gezinme"
+        className="md:hidden grid grid-cols-4 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0b0f12]"
+      >
+        {NAV_ITEMS.map((item) => {
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={`mob-${item.id}`}
+              type="button"
+              onClick={() => onSelectTab(item.id)}
+              className={`relative h-11 inline-flex items-center justify-center text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#137a4b] ${
+                isActive
+                  ? 'text-neutral-950 dark:text-white font-semibold'
+                  : 'text-neutral-600 dark:text-neutral-400'
+              }`}
+              aria-current={isActive ? 'page' : undefined}
+            >
+              {item.label}
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute left-2 right-2 bottom-0 h-0.5 ${
+                    item.id === 'live' ? 'bg-[#d92b3a]' : 'bg-[#137a4b]'
+                  }`}
+                />
+              )}
+            </button>
+          );
+        })}
+      </nav>
     </header>
   );
 }

@@ -83,6 +83,10 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', isDark ? '#0b0f12' : '#ffffff');
+    }
     try {
       localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
     } catch {
@@ -290,7 +294,7 @@ export default function App() {
   const favSet = useMemo(() => new Set(favorites), [favorites]);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f6f7f8] dark:bg-[#0b0f12] text-[#11161b] dark:text-[#eef1f4] transition-colors">
+    <div className="min-h-[100dvh] w-full overflow-x-clip flex flex-col bg-[#f6f7f8] dark:bg-[#0b0f12] text-[#11161b] dark:text-[#eef1f4] transition-colors">
       <Header
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
