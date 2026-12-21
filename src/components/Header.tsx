@@ -30,9 +30,29 @@ export function Header({
             e.preventDefault();
             onSelectTab('scores');
           }}
-          className="font-display text-xl font-bold tracking-tight text-neutral-950 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-sm"
+          className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-neutral-950 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-sm"
         >
-          Skorburda
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            className="shrink-0 text-[#137a4b] dark:text-emerald-400"
+          >
+            <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.75" fill="currentColor" fillOpacity="0.1" />
+            <polygon
+              points="12,7.3 15.9,10.1 14.4,14.7 9.6,14.7 8.1,10.1"
+              fill="currentColor"
+            />
+            <path
+              d="M12 7.3V2.2M15.9 10.1l4.8-1.6M14.4 14.7l3 4.1M9.6 14.7l-3 4.1M8.1 10.1L3.3 8.5"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
+          <span>Skorburda</span>
         </a>
 
         <nav
