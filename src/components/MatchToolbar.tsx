@@ -10,6 +10,8 @@ interface MatchToolbarProps {
   onChangeFilter: (filter: MatchFilter) => void;
   searchQuery: string;
   onChangeSearch: (value: string) => void;
+  onSubmitSearch?: (value: string) => void;
+  isSearching?: boolean;
   autoRefresh: boolean;
   onToggleAutoRefresh: () => void;
   isDark: boolean;
@@ -31,6 +33,8 @@ export function MatchToolbar({
   onChangeFilter,
   searchQuery,
   onChangeSearch,
+  onSubmitSearch,
+  isSearching = false,
   autoRefresh,
   onToggleAutoRefresh,
   isDark,
@@ -152,30 +156,47 @@ export function MatchToolbar({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
-            <div className="relative flex-1 sm:w-64 sm:flex-none min-w-0">
-              <Search
-                className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => onChangeSearch(e.target.value)}
-                placeholder="Takım veya lig ara"
-                aria-label="Takım veya lig ara"
-                className="w-full h-10 pl-9 pr-8 text-sm rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#137a4b] focus:border-transparent"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => onChangeSearch('')}
-                  aria-label="Aramayı temizle"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onSubmitSearch?.(searchQuery);
+              }}
+              className="relative flex items-center flex-1 sm:w-80 sm:flex-none min-w-0 gap-1.5"
+              role="search"
+            >
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => onChangeSearch(e.target.value)}
+                  placeholder="Takım veya lig ara"
+                  aria-label="Takım veya lig ara"
+                  enterKeyHint="search"
+                  className="w-full h-10 pl-9 pr-8 text-sm rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#137a4b] focus:border-transparent"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeSearch('')}
+                    aria-label="Aramayı temizle"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={isSearching || searchQuery.trim().length < 2}
+                className="h-10 px-3.5 text-xs font-semibold rounded-md bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b]"
+              >
+                {isSearching ? 'Aranıyor…' : 'Ara'}
+              </button>
+            </form>
 
             <button
               type="button"

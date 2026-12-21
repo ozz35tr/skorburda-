@@ -1,6 +1,7 @@
 import { ChevronRight, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { fetchLeagues, fetchStandings } from '../lib/api';
+import { normalizeSearchText } from '../lib/searchUtils';
 import type { LeagueItem, StandingsPayload } from '../types/football';
 import { StandingsTable } from './StandingsTable';
 import { TeamLogo } from './TeamLogo';
@@ -27,7 +28,11 @@ function getLeaguePriority(league: LeagueItem): number {
   return idx === -1 ? 999 : idx;
 }
 
-export function LeaguesView() {
+interface LeaguesViewProps {
+  initialLeagueId?: string | null;
+}
+
+export function LeaguesView({ initialLeagueId }: LeaguesViewProps) {
   const [leagues, setLeagues] = useState<LeagueItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +53,12 @@ export function LeaguesView() {
           (a, b) => getLeaguePriority(a) - getLeaguePriority(b) || a.name.localeCompare(b.name, 'tr')
         );
         setLeagues(sorted);
-        if (sorted.length > 0) setSelectedLeague(sorted[0]);
+        if (sorted.length > 0) {
+          const initial = initialLeagueId
+            ? sorted.find((l) => l.id === initialLeagueId)
+            : undefined;
+          setSelectedLeague(initial || sorted[0]);
+        }
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
@@ -82,12 +92,18 @@ export function LeaguesView() {
     return () => controller.abort();
   }, [selectedLeague]);
 
+  useEffect(() => {
+    if (!initialLeagueId || leagues.length === 0) return;
+    const match = leagues.find((l) => l.id === initialLeagueId);
+    if (match) setSelectedLeague(match);
+  }, [initialLeagueId, leagues]);
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeSearchText(search);
     if (!q) return leagues.slice(0, 80);
     return leagues
       .filter((lg) =>
-        `${lg.name} ${lg.country || ''}`.toLowerCase().includes(q)
+        normalizeSearchText(`${lg.name} ${lg.country || ''}`).includes(q)
       )
       .slice(0, 80);
   }, [leagues, search]);

@@ -6,14 +6,29 @@ interface MatchRowProps {
   match: MatchSummary;
   isFavorite: boolean;
   isSelected: boolean;
+  showDate?: boolean;
   onToggleFavorite: (matchId: string) => void;
   onSelect: (match: MatchSummary) => void;
+}
+
+function formatShortDateTr(dateIso?: string | null): string | null {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return new Intl.DateTimeFormat('tr-TR', {
+    day: '2-digit',
+    month: 'short',
+    timeZone: 'UTC',
+  })
+    .format(dt)
+    .replace('.', '');
 }
 
 export function MatchRow({
   match,
   isFavorite,
   isSelected,
+  showDate = false,
   onToggleFavorite,
   onSelect,
 }: MatchRowProps) {
@@ -30,6 +45,7 @@ export function MatchRow({
     (match.score.away ?? 0) > (match.score.home ?? 0) &&
     (isFinished || isLive || isHT);
 
+  const shortDate = showDate ? formatShortDateTr(match.matchDate) : null;
   const htText =
     match.score.htHome !== null &&
     match.score.htHome !== undefined &&
@@ -69,7 +85,12 @@ export function MatchRow({
         onClick={() => onSelect(match)}
         className="flex-1 min-w-0 flex items-center gap-3 sm:gap-4 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-sm py-1"
       >
-        <div className="w-[54px] sm:w-[62px] shrink-0 flex flex-col items-start">
+        <div className="w-[56px] sm:w-[66px] shrink-0 flex flex-col items-start">
+          {shortDate && (
+            <span className="font-mono tabular-nums text-[10px] text-neutral-500 dark:text-neutral-400 leading-tight mb-0.5 whitespace-nowrap">
+              {shortDate}
+            </span>
+          )}
           {isLive ? (
             <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-xs font-semibold text-[#d92b3a]">
               <span
@@ -91,7 +112,7 @@ export function MatchRow({
               {match.statusText}
             </span>
           )}
-          {htText && (
+          {!shortDate && htText && (
             <span className="font-mono tabular-nums text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5 whitespace-nowrap">
               {htText}
             </span>

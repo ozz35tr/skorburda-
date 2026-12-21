@@ -6,6 +6,7 @@ import type {
   LineupsPayload,
   MatchDetailsPayload,
   MatchesPayload,
+  SearchPayload,
   StandingsPayload,
 } from '../types/football';
 
@@ -71,6 +72,14 @@ export function fetchMatches(
   const params = new URLSearchParams({ date, timezone, lang: 'tr' });
   if (fresh) params.set('fresh', '1');
   return requestJson<MatchesPayload>(`/api/matches?${params.toString()}`, signal);
+}
+
+export function fetchSearch(
+  query: string,
+  signal?: AbortSignal
+): Promise<SearchPayload> {
+  const params = new URLSearchParams({ q: query });
+  return requestJson<SearchPayload>(`/api/search?${params.toString()}`, signal);
 }
 
 export function fetchLeagues(signal?: AbortSignal): Promise<LeaguesPayload> {

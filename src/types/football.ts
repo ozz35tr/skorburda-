@@ -56,6 +56,7 @@ export interface MatchSummary {
   minute?: string | null;
   kickoffTime?: string | null;
   kickoffIso?: string | null;
+  matchDate?: string | null;
   venue?: string | null;
   home: TeamSummary;
   away: TeamSummary;
@@ -73,6 +74,14 @@ export interface MatchesPayload {
   timezone: string;
   fetchedAt: string;
   creditsRemaining: number | null;
+  matches: MatchSummary[];
+}
+
+export interface SearchPayload {
+  ok: true;
+  query: string;
+  fetchedAt: string;
+  leagues: LeagueItem[];
   matches: MatchSummary[];
 }
 

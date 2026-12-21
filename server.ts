@@ -326,6 +326,27 @@ function normalizeEspnEvent(
   const seasonObj = asRecord(ev.season);
   const round = asString(seasonObj?.slug) || undefined;
 
+  let matchDate: string | null = null;
+  if (kickoffIso) {
+    const parsedDt = new Date(kickoffIso);
+    if (!Number.isNaN(parsedDt.getTime())) {
+      try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).formatToParts(parsedDt);
+        const y = parts.find((p) => p.type === 'year')?.value;
+        const m = parts.find((p) => p.type === 'month')?.value;
+        const d = parts.find((p) => p.type === 'day')?.value;
+        if (y && m && d) matchDate = `${y}-${m}-${d}`;
+      } catch {
+        matchDate = kickoffIso.slice(0, 10);
+      }
+    }
+  }
+
   return {
     id: `${leagueDef.slug}__${eventId}`,
     leagueId: leagueDef.slug,
@@ -339,6 +360,7 @@ function normalizeEspnEvent(
     minute,
     kickoffTime,
     kickoffIso,
+    matchDate,
     venue,
     home: {
       id: homeTeamId,
@@ -1119,6 +1141,120 @@ app.get('/api/matches', async (req: Request, res: Response) => {
     fetchedAt,
     creditsRemaining: null,
     matches,
+  });
+});
+
+function normalizeSearchStr(input: string): string {
+  return input
+    .replace(/İ/g, 'i')
+    .replace(/I/g, 'i')
+    .replace(/ı/g, 'i')
+    .replace(/Ş/g, 's')
+    .replace(/ş/g, 's')
+    .replace(/Ğ/g, 'g')
+    .replace(/ğ/g, 'g')
+    .replace(/Ü/g, 'u')
+    .replace(/ü/g, 'u')
+    .replace(/Ö/g, 'o')
+    .replace(/ö/g, 'o')
+    .replace(/Ç/g, 'c')
+    .replace(/ç/g, 'c')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function shiftIsoDate(dateIso: string, deltaDays: number): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+app.get('/api/search', async (req: Request, res: Response) => {
+  const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
+  const qNorm = normalizeSearchStr(rawQ);
+  if (qNorm.length < 2) {
+    res.status(400).json({
+      ok: false,
+      code: 'INVALID_PARAM',
+      message: 'Arama için en az 2 karakter girin.',
+    });
+    return;
+  }
+
+  const matchingLeagues: LeagueItem[] = ESPN_LEAGUES.filter((l) =>
+    normalizeSearchStr(`${l.name} ${l.country}`).includes(qNorm)
+  ).map((l) => ({
+    id: l.slug,
+    name: l.name,
+    country: l.country,
+  }));
+
+  const today = getTodayDateString(DEFAULT_TIMEZONE);
+  const windowCacheKey = `espn:searchwindow:${today}`;
+  let allMatches = getCached(windowCacheKey) as MatchSummary[] | null;
+
+  if (!allMatches) {
+    const offsets = [-3, -2, -1, 0, 1, 2, 3];
+    const searchLeagues = ESPN_LEAGUES.slice(0, 14);
+    const jobs: Array<Promise<MatchSummary[]>> = [];
+
+    for (const offset of offsets) {
+      const dateIso = shiftIsoDate(today, offset);
+      const compactDate = dateIso.replace(/-/g, '');
+      const ttlMs = offset === 0 ? 30_000 : 10 * 60_000;
+      for (const lg of searchLeagues) {
+        const url = `${ESPN_SITE_BASE}/${lg.slug}/scoreboard?dates=${compactDate}`;
+        const sbKey = `espn:sb:${lg.slug}:${compactDate}`;
+        jobs.push(
+          fetchEspnJson(url, sbKey, ttlMs)
+            .then((json) => {
+              const root = asRecord(json);
+              const leagueLogo = safeHttpUrl(
+                asRecord(asArray(asRecord(asArray(root?.leagues)[0])?.logos)[0])?.href
+              );
+              const out: MatchSummary[] = [];
+              for (const ev of asArray(root?.events)) {
+                const m = normalizeEspnEvent(ev, lg, leagueLogo, DEFAULT_TIMEZONE);
+                if (m) out.push(m);
+              }
+              return out;
+            })
+            .catch(() => [])
+        );
+      }
+    }
+
+    const settled = await Promise.all(jobs);
+    const dedup = new Map<string, MatchSummary>();
+    for (const list of settled) {
+      for (const m of list) {
+        if (!dedup.has(m.id)) dedup.set(m.id, m);
+      }
+    }
+    allMatches = Array.from(dedup.values()).sort((a, b) => {
+      const ta = a.kickoffIso ? Date.parse(a.kickoffIso) : 0;
+      const tb = b.kickoffIso ? Date.parse(b.kickoffIso) : 0;
+      return ta - tb;
+    });
+    setCached(windowCacheKey, allMatches, 3 * 60_000);
+  }
+
+  const matchingMatches = allMatches
+    .filter((m) =>
+      normalizeSearchStr(
+        `${m.home.name} ${m.away.name} ${m.leagueName} ${m.leagueCountry || ''}`
+      ).includes(qNorm)
+    )
+    .slice(0, 50);
+
+  res.json({
+    ok: true,
+    query: rawQ,
+    fetchedAt: new Date().toISOString(),
+    leagues: matchingLeagues,
+    matches: matchingMatches,
   });
 });
 
