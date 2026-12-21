@@ -13,6 +13,7 @@ import type {
   MatchEvent,
   MatchSummary,
   StandingsPayload,
+  TeamSummary,
 } from '../types/football';
 import { StandingsTable } from './StandingsTable';
 import { TeamLogo } from './TeamLogo';
@@ -23,6 +24,9 @@ interface MatchDetailPanelProps {
   match: MatchSummary;
   isFavorite: boolean;
   onToggleFavorite: (matchId: string) => void;
+  onSelectTeam?: (team: TeamSummary) => void;
+  favoriteTeamIds?: Set<string>;
+  onToggleFavoriteTeam?: (team: TeamSummary) => void;
   onClose: () => void;
 }
 
@@ -100,6 +104,9 @@ export function MatchDetailPanel({
   match,
   isFavorite,
   onToggleFavorite,
+  onSelectTeam,
+  favoriteTeamIds,
+  onToggleFavoriteTeam,
   onClose,
 }: MatchDetailPanelProps) {
   const [tab, setTab] = useState<DetailTab>('events');
@@ -241,11 +248,46 @@ export function MatchDetailPanel({
 
       <div className="px-5 py-6 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/40">
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-          <div className="flex flex-col items-center text-center gap-2 min-w-0">
-            <TeamLogo src={activeMatch.home.logo} name={activeMatch.home.name} size="lg" />
-            <span className="text-sm font-semibold text-neutral-950 dark:text-white leading-tight line-clamp-2">
-              {activeMatch.home.name}
-            </span>
+          <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
+            {onSelectTeam && /^\d+$/.test(activeMatch.home.id) ? (
+              <button
+                type="button"
+                onClick={() => onSelectTeam(activeMatch.home)}
+                title={`${activeMatch.home.name} fikstürünü gör`}
+                className="flex flex-col items-center text-center gap-2 min-w-0 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-md p-1"
+              >
+                <TeamLogo src={activeMatch.home.logo} name={activeMatch.home.name} size="lg" />
+                <span className="text-sm font-semibold text-neutral-950 dark:text-white leading-tight line-clamp-2 group-hover:text-[#137a4b] dark:group-hover:text-emerald-400 group-hover:underline">
+                  {activeMatch.home.name}
+                </span>
+              </button>
+            ) : (
+              <div className="flex flex-col items-center text-center gap-2 min-w-0">
+                <TeamLogo src={activeMatch.home.logo} name={activeMatch.home.name} size="lg" />
+                <span className="text-sm font-semibold text-neutral-950 dark:text-white leading-tight line-clamp-2">
+                  {activeMatch.home.name}
+                </span>
+              </div>
+            )}
+            {onToggleFavoriteTeam && /^\d+$/.test(activeMatch.home.id) && (
+              <button
+                type="button"
+                onClick={() => onToggleFavoriteTeam(activeMatch.home)}
+                aria-pressed={Boolean(favoriteTeamIds?.has(activeMatch.home.id))}
+                className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-sm transition-colors cursor-pointer ${
+                  favoriteTeamIds?.has(activeMatch.home.id)
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-neutral-400 hover:text-amber-600 dark:hover:text-amber-400'
+                }`}
+              >
+                <Star
+                  className="w-3 h-3"
+                  fill={favoriteTeamIds?.has(activeMatch.home.id) ? 'currentColor' : 'none'}
+                  aria-hidden="true"
+                />
+                <span>{favoriteTeamIds?.has(activeMatch.home.id) ? 'Favoride' : 'Takip et'}</span>
+              </button>
+            )}
           </div>
 
           <div className="flex flex-col items-center justify-center min-w-[92px]">
@@ -275,11 +317,46 @@ export function MatchDetailPanel({
             </div>
           </div>
 
-          <div className="flex flex-col items-center text-center gap-2 min-w-0">
-            <TeamLogo src={activeMatch.away.logo} name={activeMatch.away.name} size="lg" />
-            <span className="text-sm font-semibold text-neutral-950 dark:text-white leading-tight line-clamp-2">
-              {activeMatch.away.name}
-            </span>
+          <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
+            {onSelectTeam && /^\d+$/.test(activeMatch.away.id) ? (
+              <button
+                type="button"
+                onClick={() => onSelectTeam(activeMatch.away)}
+                title={`${activeMatch.away.name} fikstürünü gör`}
+                className="flex flex-col items-center text-center gap-2 min-w-0 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-md p-1"
+              >
+                <TeamLogo src={activeMatch.away.logo} name={activeMatch.away.name} size="lg" />
+                <span className="text-sm font-semibold text-neutral-950 dark:text-white leading-tight line-clamp-2 group-hover:text-[#137a4b] dark:group-hover:text-emerald-400 group-hover:underline">
+                  {activeMatch.away.name}
+                </span>
+              </button>
+            ) : (
+              <div className="flex flex-col items-center text-center gap-2 min-w-0">
+                <TeamLogo src={activeMatch.away.logo} name={activeMatch.away.name} size="lg" />
+                <span className="text-sm font-semibold text-neutral-950 dark:text-white leading-tight line-clamp-2">
+                  {activeMatch.away.name}
+                </span>
+              </div>
+            )}
+            {onToggleFavoriteTeam && /^\d+$/.test(activeMatch.away.id) && (
+              <button
+                type="button"
+                onClick={() => onToggleFavoriteTeam(activeMatch.away)}
+                aria-pressed={Boolean(favoriteTeamIds?.has(activeMatch.away.id))}
+                className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-sm transition-colors cursor-pointer ${
+                  favoriteTeamIds?.has(activeMatch.away.id)
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-neutral-400 hover:text-amber-600 dark:hover:text-amber-400'
+                }`}
+              >
+                <Star
+                  className="w-3 h-3"
+                  fill={favoriteTeamIds?.has(activeMatch.away.id) ? 'currentColor' : 'none'}
+                  aria-hidden="true"
+                />
+                <span>{favoriteTeamIds?.has(activeMatch.away.id) ? 'Favoride' : 'Takip et'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -637,6 +714,9 @@ export function MatchDetailPanel({
               <StandingsTable
                 rows={standings.rows}
                 highlightTeamIds={[match.home.id, match.away.id]}
+                onSelectTeam={onSelectTeam}
+                favoriteTeamIds={favoriteTeamIds}
+                onToggleFavoriteTeam={onToggleFavoriteTeam}
               />
             ) : (
               <p className="py-10 px-4 text-center text-sm text-neutral-500 dark:text-neutral-400">

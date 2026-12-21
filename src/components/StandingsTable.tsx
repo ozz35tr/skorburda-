@@ -1,9 +1,13 @@
-import type { StandingRow } from '../types/football';
+import { Star } from 'lucide-react';
+import type { StandingRow, TeamSummary } from '../types/football';
 import { TeamLogo } from './TeamLogo';
 
 interface StandingsTableProps {
   rows: StandingRow[];
   highlightTeamIds?: string[];
+  onSelectTeam?: (team: TeamSummary) => void;
+  favoriteTeamIds?: Set<string>;
+  onToggleFavoriteTeam?: (team: TeamSummary) => void;
 }
 
 function getFormLabel(char: string): { letter: string; cls: string } {
@@ -26,7 +30,13 @@ function getFormLabel(char: string): { letter: string; cls: string } {
   };
 }
 
-export function StandingsTable({ rows, highlightTeamIds = [] }: StandingsTableProps) {
+export function StandingsTable({
+  rows,
+  highlightTeamIds = [],
+  onSelectTeam,
+  favoriteTeamIds,
+  onToggleFavoriteTeam,
+}: StandingsTableProps) {
   if (rows.length === 0) {
     return (
       <div className="p-8 text-center text-sm text-neutral-500 dark:text-neutral-400">
@@ -74,11 +84,62 @@ export function StandingsTable({ rows, highlightTeamIds = [] }: StandingsTablePr
                   {row.rank}
                 </td>
                 <td className="py-2.5 px-2">
-                  <div className="flex items-center gap-2 min-w-[140px]">
-                    <TeamLogo src={row.teamLogo} name={row.teamName} size="sm" />
-                    <span className="truncate font-medium text-neutral-900 dark:text-neutral-100">
-                      {row.teamName}
-                    </span>
+                  <div className="flex items-center gap-1.5 min-w-[140px] max-w-full">
+                    {onToggleFavoriteTeam && /^\d+$/.test(row.teamId) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onToggleFavoriteTeam({
+                            id: row.teamId,
+                            name: row.teamName,
+                            logo: row.teamLogo,
+                          })
+                        }
+                        aria-label={
+                          favoriteTeamIds?.has(row.teamId)
+                            ? `${row.teamName} favorilerden çıkar`
+                            : `${row.teamName} favorilere ekle`
+                        }
+                        aria-pressed={Boolean(favoriteTeamIds?.has(row.teamId))}
+                        className={`p-1 rounded-sm shrink-0 transition-colors cursor-pointer ${
+                          favoriteTeamIds?.has(row.teamId)
+                            ? 'text-amber-500'
+                            : 'text-neutral-300 dark:text-neutral-600 hover:text-amber-500'
+                        }`}
+                      >
+                        <Star
+                          className="w-3.5 h-3.5"
+                          fill={favoriteTeamIds?.has(row.teamId) ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    )}
+                    {onSelectTeam && /^\d+$/.test(row.teamId) ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSelectTeam({
+                            id: row.teamId,
+                            name: row.teamName,
+                            logo: row.teamLogo,
+                          })
+                        }
+                        title={`${row.teamName} fikstürünü gör`}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-sm"
+                      >
+                        <TeamLogo src={row.teamLogo} name={row.teamName} size="sm" />
+                        <span className="truncate font-medium text-neutral-900 dark:text-neutral-100 group-hover:text-[#137a4b] dark:group-hover:text-emerald-400 group-hover:underline">
+                          {row.teamName}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <TeamLogo src={row.teamLogo} name={row.teamName} size="sm" />
+                        <span className="truncate font-medium text-neutral-900 dark:text-neutral-100">
+                          {row.teamName}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </td>
                 <td className="py-2.5 px-2 text-right font-mono tabular-nums text-xs text-neutral-600 dark:text-neutral-400">

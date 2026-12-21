@@ -2,7 +2,7 @@ import { ChevronRight, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { fetchLeagues, fetchStandings } from '../lib/api';
 import { normalizeSearchText } from '../lib/searchUtils';
-import type { LeagueItem, StandingsPayload } from '../types/football';
+import type { LeagueItem, StandingsPayload, TeamSummary } from '../types/football';
 import { StandingsTable } from './StandingsTable';
 import { TeamLogo } from './TeamLogo';
 
@@ -30,9 +30,17 @@ function getLeaguePriority(league: LeagueItem): number {
 
 interface LeaguesViewProps {
   initialLeagueId?: string | null;
+  onSelectTeam?: (team: TeamSummary) => void;
+  favoriteTeamIds?: Set<string>;
+  onToggleFavoriteTeam?: (team: TeamSummary) => void;
 }
 
-export function LeaguesView({ initialLeagueId }: LeaguesViewProps) {
+export function LeaguesView({
+  initialLeagueId,
+  onSelectTeam,
+  favoriteTeamIds,
+  onToggleFavoriteTeam,
+}: LeaguesViewProps) {
   const [leagues, setLeagues] = useState<LeagueItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -134,7 +142,7 @@ export function LeaguesView({ initialLeagueId }: LeaguesViewProps) {
             Ligler ve Puan Durumları
           </h1>
           <p className="text-xs sm:text-sm text-neutral-200 mt-1">
-            Bir lig seçerek güncel sıralama, averaj ve son beş maç formunu inceleyin.
+            Bir lig seçerek sıralamayı görün; herhangi bir takıma tıklayarak sezon fikstürünü açın.
           </p>
         </div>
       </div>
@@ -256,7 +264,12 @@ export function LeaguesView({ initialLeagueId }: LeaguesViewProps) {
                 {standingsError}
               </div>
             ) : standings ? (
-              <StandingsTable rows={standings.rows} />
+              <StandingsTable
+                rows={standings.rows}
+                onSelectTeam={onSelectTeam}
+                favoriteTeamIds={favoriteTeamIds}
+                onToggleFavoriteTeam={onToggleFavoriteTeam}
+              />
             ) : null}
           </div>
         </div>

@@ -8,6 +8,7 @@ import type {
   MatchesPayload,
   SearchPayload,
   StandingsPayload,
+  TeamFixturesPayload,
 } from '../types/football';
 
 export class ApiRequestError extends Error {
@@ -120,6 +121,16 @@ export function fetchMatchH2H(
 ): Promise<H2HPayload> {
   return requestJson<H2HPayload>(
     `/api/match/${encodeURIComponent(matchId)}/h2h`,
+    signal
+  );
+}
+
+export function fetchTeamFixtures(
+  teamId: string,
+  signal?: AbortSignal
+): Promise<TeamFixturesPayload> {
+  return requestJson<TeamFixturesPayload>(
+    `/api/team/${encodeURIComponent(teamId)}/fixtures`,
     signal
   );
 }

@@ -82,6 +82,7 @@ export interface SearchPayload {
   query: string;
   fetchedAt: string;
   leagues: LeagueItem[];
+  teams?: TeamSummary[];
   matches: MatchSummary[];
 }
 
@@ -226,4 +227,76 @@ export interface StandingsPayload {
   rows: StandingRow[];
   creditsRemaining: number | null;
   fetchedAt: string;
+}
+
+export interface TeamFixtureItem extends MatchSummary {
+  result?: 'W' | 'D' | 'L';
+  isHome?: boolean;
+  canOpenDetails?: boolean;
+}
+
+export interface TeamSplitRecord {
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+}
+
+export interface TeamHighlightMatch {
+  score: string;
+  opponent: string;
+  isHome: boolean;
+  date: string | null;
+}
+
+export interface TeamStatsSummary {
+  leagueName?: string;
+  leagueId?: string;
+  rank?: number | null;
+  points?: number | null;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  goalDiff: number;
+  ppg: number | null;
+  winRatePct: number;
+  avgGoalsFor: number;
+  avgGoalsAgainst: number;
+  home: TeamSplitRecord | null;
+  away: TeamSplitRecord | null;
+  seasonAll: {
+    played: number;
+    won: number;
+    drawn: number;
+    lost: number;
+    goalsFor: number;
+    goalsAgainst: number;
+    cleanSheets: number;
+    failedToScore: number;
+    btts: number;
+    avgGoalsFor: number;
+    avgGoalsAgainst: number;
+    form: Array<'W' | 'D' | 'L'>;
+    streakLabel: string | null;
+    biggestWin: TeamHighlightMatch | null;
+    heaviestLoss: TeamHighlightMatch | null;
+  };
+}
+
+export interface TeamFixturesPayload {
+  ok: true;
+  teamId: string;
+  teamName: string;
+  teamLogo?: string;
+  recordSummary?: string;
+  standingSummary?: string;
+  fetchedAt: string;
+  stats?: TeamStatsSummary;
+  upcoming: TeamFixtureItem[];
+  past: TeamFixtureItem[];
 }

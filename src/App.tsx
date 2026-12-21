@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Star } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
@@ -7,13 +7,29 @@ import { MatchDetailPanel } from './components/MatchDetailPanel';
 import { MatchRow } from './components/MatchRow';
 import { MatchToolbar } from './components/MatchToolbar';
 import { SetupState } from './components/SetupState';
+import { TeamFixturesModal } from './components/TeamFixturesModal';
 import { TeamLogo } from './components/TeamLogo';
-import { ApiRequestError, fetchApiStatus, fetchMatches, fetchSearch } from './lib/api';
+import { TeamStatsPanel } from './components/TeamStatsPanel';
+import {
+  ApiRequestError,
+  fetchApiStatus,
+  fetchMatches,
+  fetchSearch,
+  fetchTeamFixtures,
+} from './lib/api';
 import { formatClockTr, formatLongDateTr, getTodayIso } from './lib/dateUtils';
 import { normalizeSearchText } from './lib/searchUtils';
-import type { MatchFilter, MatchSummary, NavTab, SearchPayload } from './types/football';
+import type {
+  MatchFilter,
+  MatchSummary,
+  NavTab,
+  SearchPayload,
+  TeamFixturesPayload,
+  TeamSummary,
+} from './types/football';
 
 const FAVORITES_KEY = 'skorburda_favorites_v1';
+const FAVORITE_TEAMS_KEY = 'skorburda_favorite_teams_v1';
 const THEME_KEY = 'skorburda_theme_v1';
 const AUTO_REFRESH_MS = 30_000;
 
@@ -44,6 +60,38 @@ function loadFavorites(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadFavoriteTeams(): TeamSummary[] {
+  try {
+    const raw = localStorage.getItem(FAVORITE_TEAMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: TeamSummary[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        /^\d{1,12}$/.test(item.id) &&
+        typeof item.name === 'string' &&
+        item.name.trim().length > 0 &&
+        !seen.has(item.id)
+      ) {
+        seen.add(item.id);
+        out.push({
+          id: item.id,
+          name: item.name.trim(),
+          logo: typeof item.logo === 'string' ? item.logo : undefined,
+        });
+      }
+    }
+    return out;
   } catch {
     return [];
   }
@@ -84,7 +132,15 @@ export default function App() {
   const [selectedLeagueIdForTab, setSelectedLeagueIdForTab] = useState<string | null>(null);
 
   const [favorites, setFavorites] = useState<string[]>(loadFavorites);
+  const [favoriteTeams, setFavoriteTeams] = useState<TeamSummary[]>(loadFavoriteTeams);
+  const [selectedFavTeamId, setSelectedFavTeamId] = useState<string | null>(null);
+  const [favTeamData, setFavTeamData] = useState<TeamFixturesPayload | null>(null);
+  const [favTeamLoading, setFavTeamLoading] = useState(false);
+  const [favTeamError, setFavTeamError] = useState<string | null>(null);
+  const [favTeamRetryNonce, setFavTeamRetryNonce] = useState(0);
+
   const [selectedMatch, setSelectedMatch] = useState<MatchSummary | null>(null);
+  const [selectedTeam, setSelectedTeam] = useState<TeamSummary | null>(null);
 
   const activeRequestRef = useRef<AbortController | null>(null);
   const searchRequestRef = useRef<AbortController | null>(null);
@@ -110,6 +166,14 @@ export default function App() {
       // ignore
     }
   }, [favorites]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAVORITE_TEAMS_KEY, JSON.stringify(favoriteTeams));
+    } catch {
+      // ignore
+    }
+  }, [favoriteTeams]);
 
   const checkHealth = useCallback(async () => {
     setCheckingHealth(true);
@@ -308,6 +372,61 @@ export default function App() {
     );
   };
 
+  const handleToggleFavoriteTeam = useCallback((team: TeamSummary) => {
+    if (!/^\d{1,12}$/.test(team.id)) return;
+    setFavoriteTeams((prev) => {
+      const exists = prev.some((t) => t.id === team.id);
+      if (exists) {
+        return prev.filter((t) => t.id !== team.id);
+      }
+      return [...prev, { id: team.id, name: team.name, logo: team.logo }];
+    });
+  }, []);
+
+  const favTeamIdSet = useMemo(
+    () => new Set(favoriteTeams.map((t) => t.id)),
+    [favoriteTeams]
+  );
+
+  const activeFavTeam = useMemo(() => {
+    if (favoriteTeams.length === 0) return null;
+    if (selectedFavTeamId) {
+      const found = favoriteTeams.find((t) => t.id === selectedFavTeamId);
+      if (found) return found;
+    }
+    return favoriteTeams[0];
+  }, [favoriteTeams, selectedFavTeamId]);
+
+  useEffect(() => {
+    if (activeTab !== 'favorites' || apiConfigured !== true || !activeFavTeam) {
+      return;
+    }
+    const controller = new AbortController();
+    setFavTeamLoading(true);
+    setFavTeamError(null);
+    fetchTeamFixtures(activeFavTeam.id, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setFavTeamData(res);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setFavTeamData(null);
+          setFavTeamError(
+            err instanceof Error ? err.message : 'Takım istatistikleri alınamadı.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setFavTeamLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [activeTab, apiConfigured, activeFavTeam, favTeamRetryNonce]);
+
   const handleRefresh = () => {
     if (!apiConfigured) {
       checkHealth();
@@ -382,6 +501,11 @@ export default function App() {
     return searchResults.leagues;
   }, [isSearchMode, hasCurrentSearchResults, searchResults]);
 
+  const matchingTeams = useMemo(() => {
+    if (!isSearchMode || !hasCurrentSearchResults || !searchResults?.teams) return [];
+    return searchResults.teams;
+  }, [isSearchMode, hasCurrentSearchResults, searchResults]);
+
   const groupedLeagues = useMemo(() => {
     const map = new Map<
       string,
@@ -446,7 +570,12 @@ export default function App() {
         </main>
       ) : activeTab === 'leagues' ? (
         <main className="flex-1">
-          <LeaguesView initialLeagueId={selectedLeagueIdForTab} />
+          <LeaguesView
+            initialLeagueId={selectedLeagueIdForTab}
+            onSelectTeam={setSelectedTeam}
+            favoriteTeamIds={favTeamIdSet}
+            onToggleFavoriteTeam={handleToggleFavoriteTeam}
+          />
         </main>
       ) : (
         <>
@@ -490,7 +619,7 @@ export default function App() {
                     : activeTab === 'live'
                     ? 'Canlı Maçlar'
                     : activeTab === 'favorites'
-                    ? 'Favori Maçlar'
+                    ? 'Favoriler'
                     : 'Maç Skorları'}
                 </h1>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5 capitalize">
@@ -513,6 +642,18 @@ export default function App() {
                       )}
                       <span className="mx-1.5" aria-hidden="true">·</span>
                       <span className="normal-case">Son 7 günlük program</span>
+                    </>
+                  ) : activeTab === 'favorites' ? (
+                    <>
+                      <span className="font-mono tabular-nums normal-case">
+                        {favoriteTeams.length} takım
+                      </span>
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums normal-case">
+                        {visibleMatches.length} maç
+                      </span>
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      <span>{formatLongDateTr(selectedDate)}</span>
                     </>
                   ) : (
                     <>
@@ -552,6 +693,199 @@ export default function App() {
               }`}
             >
               <div className="space-y-4 min-w-0">
+                {activeTab === 'favorites' && !isSearchMode && (
+                  <section className="space-y-4">
+                    <div className="bg-white dark:bg-[#11161b] border border-neutral-200 dark:border-neutral-800 rounded-lg overflow-hidden">
+                      <div className="px-4 py-2.5 bg-neutral-50 dark:bg-neutral-900/60 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+                        <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+                          Favori Takımlar
+                        </h2>
+                        <span className="font-mono tabular-nums text-xs text-neutral-400 shrink-0">
+                          {favoriteTeams.length}
+                        </span>
+                      </div>
+
+                      {favoriteTeams.length === 0 ? (
+                        <div className="p-6 text-center space-y-2">
+                          <p className="text-sm font-medium text-neutral-800 dark:text-neutral-200">
+                            Henüz favori takım eklemediniz
+                          </p>
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400 max-w-md mx-auto">
+                            Ligler, arama sonuçları veya maç merkezindeki yıldız simgesine tıklayarak takımlarınızı ekleyip istatistiklerini buradan tek tıkla görebilirsiniz.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="p-3 flex items-center gap-2 overflow-x-auto no-scrollbar">
+                          {favoriteTeams.map((tm) => {
+                            const isActive = activeFavTeam?.id === tm.id;
+                            return (
+                              <div
+                                key={tm.id}
+                                className={`inline-flex items-center rounded-md border shrink-0 transition-colors ${
+                                  isActive
+                                    ? 'border-[#137a4b] bg-[#e6f2ec] dark:bg-emerald-950/40 dark:border-emerald-700'
+                                    : 'border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-50 dark:hover:bg-neutral-800/50'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedFavTeamId(tm.id)}
+                                  className="pl-3 pr-2 py-2 flex items-center gap-2 text-left whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-l-md"
+                                >
+                                  <TeamLogo src={tm.logo} name={tm.name} size="sm" />
+                                  <span
+                                    className={`text-sm font-medium ${
+                                      isActive
+                                        ? 'text-neutral-950 dark:text-white'
+                                        : 'text-neutral-700 dark:text-neutral-200'
+                                    }`}
+                                  >
+                                    {tm.name}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleFavoriteTeam(tm)}
+                                  aria-label={`${tm.name} favorilerden çıkar`}
+                                  title="Favorilerden çıkar"
+                                  className="pr-2.5 pl-1 py-2 text-amber-500 hover:text-amber-600 cursor-pointer"
+                                >
+                                  <Star className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {activeFavTeam && (
+                      <div className="bg-white dark:bg-[#11161b] border border-neutral-200 dark:border-neutral-800 rounded-lg overflow-hidden">
+                        <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3 bg-neutral-50/70 dark:bg-neutral-900/40">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <TeamLogo
+                              src={
+                                favTeamData?.teamId === activeFavTeam.id
+                                  ? favTeamData.teamLogo || activeFavTeam.logo
+                                  : activeFavTeam.logo
+                              }
+                              name={activeFavTeam.name}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <h3 className="font-display text-base sm:text-lg font-bold text-neutral-950 dark:text-white truncate">
+                                {activeFavTeam.name} — Sezon İstatistikleri
+                              </h3>
+                              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                                Güncel lig performansı, ev/deplasman dengesi ve form özeti
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTeam(activeFavTeam)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#137a4b] dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Tüm fikstür
+                            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+
+                        {favTeamLoading && favTeamData?.teamId !== activeFavTeam.id ? (
+                          <div className="p-5 space-y-3" aria-busy="true">
+                            <div className="h-20 rounded-md bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+                            <div className="h-24 rounded-md bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+                          </div>
+                        ) : favTeamError ? (
+                          <div className="p-8 text-center space-y-3">
+                            <p className="text-sm text-[#d92b3a] dark:text-rose-400">
+                              {favTeamError}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setFavTeamRetryNonce((n) => n + 1)}
+                              className="px-4 py-2 text-xs font-medium bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 rounded-md cursor-pointer"
+                            >
+                              Tekrar Dene
+                            </button>
+                          </div>
+                        ) : favTeamData && favTeamData.teamId === activeFavTeam.id ? (
+                          <TeamStatsPanel
+                            data={favTeamData}
+                            onSelectMatch={(match) => setSelectedMatch(match)}
+                          />
+                        ) : null}
+                      </div>
+                    )}
+
+                    <div className="pt-1">
+                      <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+                        Favori Maçlar
+                      </h2>
+                    </div>
+                  </section>
+                )}
+
+                {isSearchMode && matchingTeams.length > 0 && (
+                  <section className="bg-white dark:bg-[#11161b] border border-neutral-200 dark:border-neutral-800 rounded-lg overflow-hidden">
+                    <div className="px-4 py-2.5 bg-neutral-50 dark:bg-neutral-900/60 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+                      <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+                        Eşleşen Takımlar
+                      </h2>
+                      <span className="font-mono tabular-nums text-xs text-neutral-400 shrink-0">
+                        {matchingTeams.length}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:gap-px bg-neutral-100 dark:bg-neutral-800/70">
+                      {matchingTeams.map((tm) => {
+                        const isFavTeam = favTeamIdSet.has(tm.id);
+                        return (
+                          <div
+                            key={tm.id}
+                            className="bg-white dark:bg-[#11161b] flex items-center pr-2"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFavoriteTeam(tm)}
+                              aria-label={
+                                isFavTeam
+                                  ? `${tm.name} favorilerden çıkar`
+                                  : `${tm.name} favorilere ekle`
+                              }
+                              aria-pressed={isFavTeam}
+                              className={`pl-3.5 pr-1.5 py-3 shrink-0 transition-colors cursor-pointer ${
+                                isFavTeam
+                                  ? 'text-amber-500'
+                                  : 'text-neutral-300 dark:text-neutral-600 hover:text-amber-500'
+                              }`}
+                            >
+                              <Star
+                                className="w-4 h-4"
+                                fill={isFavTeam ? 'currentColor' : 'none'}
+                                aria-hidden="true"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTeam(tm)}
+                              className="flex-1 min-w-0 px-2 py-3 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 flex items-center gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#137a4b]"
+                            >
+                              <TeamLogo src={tm.logo} name={tm.name} size="sm" />
+                              <span className="min-w-0 flex-1 text-sm font-medium text-neutral-900 dark:text-neutral-100 truncate">
+                                {tm.name}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#137a4b] dark:text-emerald-400 whitespace-nowrap shrink-0">
+                                Fikstür
+                                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
                 {isSearchMode && matchingLeagues.length > 0 && (
                   <section className="bg-white dark:bg-[#11161b] border border-neutral-200 dark:border-neutral-800 rounded-lg overflow-hidden">
                     <div className="px-4 py-2.5 bg-neutral-50 dark:bg-neutral-900/60 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
@@ -639,7 +973,7 @@ export default function App() {
                       </div>
                     </div>
                   ) : groupedLeagues.length === 0 ? (
-                    matchingLeagues.length === 0 ? (
+                    matchingLeagues.length === 0 && matchingTeams.length === 0 ? (
                       <div className="bg-white dark:bg-[#11161b] border border-neutral-200 dark:border-neutral-800 rounded-lg p-12 text-center space-y-3">
                         <h2 className="font-display text-lg font-semibold text-neutral-900 dark:text-white">
                           Sonuç bulunamadı
@@ -836,6 +1170,9 @@ export default function App() {
                       match={selectedMatch}
                       isFavorite={favSet.has(selectedMatch.id)}
                       onToggleFavorite={handleToggleFavorite}
+                      onSelectTeam={setSelectedTeam}
+                      favoriteTeamIds={favTeamIdSet}
+                      onToggleFavoriteTeam={handleToggleFavoriteTeam}
                       onClose={() => setSelectedMatch(null)}
                     />
                   </div>
@@ -855,6 +1192,9 @@ export default function App() {
                         match={selectedMatch}
                         isFavorite={favSet.has(selectedMatch.id)}
                         onToggleFavorite={handleToggleFavorite}
+                        onSelectTeam={setSelectedTeam}
+                        favoriteTeamIds={favTeamIdSet}
+                        onToggleFavoriteTeam={handleToggleFavoriteTeam}
                         onClose={() => setSelectedMatch(null)}
                       />
                     </div>
@@ -867,6 +1207,24 @@ export default function App() {
       )}
 
       <Footer />
+
+      {selectedTeam && (
+        <TeamFixturesModal
+          team={selectedTeam}
+          isFavoriteTeam={favTeamIdSet.has(selectedTeam.id)}
+          onToggleFavoriteTeam={handleToggleFavoriteTeam}
+          favoriteIds={favSet}
+          onToggleFavorite={handleToggleFavorite}
+          onSelectMatch={(match) => {
+            setSelectedTeam(null);
+            if (activeTab === 'leagues') {
+              setActiveTab('scores');
+            }
+            setSelectedMatch(match);
+          }}
+          onClose={() => setSelectedTeam(null)}
+        />
+      )}
     </div>
   );
 }
