@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { LeaguesView } from './components/LeaguesView';
+import { LiveAlertToasts } from './components/LiveAlertToasts';
+import type { ToastAlertItem } from './components/LiveAlertToasts';
 import { MatchDetailPanel } from './components/MatchDetailPanel';
 import { MatchRow } from './components/MatchRow';
 import { MatchToolbar } from './components/MatchToolbar';
@@ -18,6 +20,14 @@ import {
   fetchTeamFixtures,
 } from './lib/api';
 import { formatClockTr, formatLongDateTr, getTodayIso } from './lib/dateUtils';
+import {
+  buildMatchSnapshotMap,
+  detectFavoriteMatchAlerts,
+  getNotificationPermission,
+  requestBrowserNotificationPermission,
+  sendBrowserNotification,
+} from './lib/notifications';
+import type { MatchSnapshot, NotificationPermissionState } from './lib/notifications';
 import { normalizeSearchText } from './lib/searchUtils';
 import type {
   MatchFilter,
@@ -30,8 +40,9 @@ import type {
 
 const FAVORITES_KEY = 'skorburda_favorites_v1';
 const FAVORITE_TEAMS_KEY = 'skorburda_favorite_teams_v1';
+const NOTIFICATIONS_KEY = 'skorburda_notifications_v1';
 const THEME_KEY = 'skorburda_theme_v1';
-const AUTO_REFRESH_MS = 30_000;
+const AUTO_REFRESH_MS = 5_000;
 
 const LEAGUE_PRIORITY = [
   'süper lig',
@@ -139,12 +150,35 @@ export default function App() {
   const [favTeamError, setFavTeamError] = useState<string | null>(null);
   const [favTeamRetryNonce, setFavTeamRetryNonce] = useState(0);
 
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(NOTIFICATIONS_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [notificationPermission, setNotificationPermission] =
+    useState<NotificationPermissionState>(() => getNotificationPermission());
+  const [toasts, setToasts] = useState<ToastAlertItem[]>([]);
+
   const [selectedMatch, setSelectedMatch] = useState<MatchSummary | null>(null);
   const [selectedTeam, setSelectedTeam] = useState<TeamSummary | null>(null);
 
   const activeRequestRef = useRef<AbortController | null>(null);
   const searchRequestRef = useRef<AbortController | null>(null);
   const searchTimerRef = useRef<number | null>(null);
+  const inFlightPollRef = useRef<boolean>(false);
+  const prevMatchSnapshotsRef = useRef<Map<string, MatchSnapshot>>(new Map());
+  const lastSnapshotDateRef = useRef<string>(todayIso);
+  const sentAlertKeysRef = useRef<Set<string>>(new Set());
+  const favoritesRef = useRef<string[]>(favorites);
+  const favoriteTeamsRef = useRef<TeamSummary[]>(favoriteTeams);
+  const notificationsEnabledRef = useRef<boolean>(notificationsEnabled);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+
+  favoritesRef.current = favorites;
+  favoriteTeamsRef.current = favoriteTeams;
+  notificationsEnabledRef.current = notificationsEnabled;
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -175,6 +209,129 @@ export default function App() {
     }
   }, [favoriteTeams]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(NOTIFICATIONS_KEY, notificationsEnabled ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [notificationsEnabled]);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of toastTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      toastTimersRef.current.clear();
+    };
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (item: ToastAlertItem) => {
+      setToasts((prev) => {
+        const filtered = prev.filter((t) => t.id !== item.id);
+        return [...filtered.slice(-3), item];
+      });
+      const existingTimer = toastTimersRef.current.get(item.id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(item.id);
+        setToasts((prev) => prev.filter((t) => t.id !== item.id));
+      }, 7000);
+      toastTimersRef.current.set(item.id, timer);
+    },
+    []
+  );
+
+  const handleToggleNotifications = useCallback(async () => {
+    if (notificationsEnabled) {
+      setNotificationsEnabled(false);
+      pushToast({
+        id: `notif-off-${Date.now()}`,
+        kind: 'info',
+        title: 'Bildirimler kapatıldı',
+        body: 'Favori maçlarınız için gol ve başlangıç uyarıları durduruldu.',
+      });
+      return;
+    }
+
+    const currentPerm = getNotificationPermission();
+    setNotificationPermission(currentPerm);
+
+    if (currentPerm === 'unsupported') {
+      setNotificationsEnabled(true);
+      pushToast({
+        id: `notif-unsup-${Date.now()}`,
+        kind: 'warn',
+        title: 'Uygulama içi uyarılar açıldı',
+        body: 'Bu tarayıcı sistem bildirimlerini desteklemiyor; açıkken gol ve başlangıç uyarılarını burada göstereceğiz.',
+      });
+      return;
+    }
+
+    if (currentPerm === 'denied') {
+      setNotificationsEnabled(true);
+      pushToast({
+        id: `notif-denied-${Date.now()}`,
+        kind: 'warn',
+        title: 'Tarayıcı izni kapalı',
+        body: 'Sistem bildirimi için tarayıcı site ayarlarından izin verebilirsiniz. Uygulama içi canlı uyarılar açıldı.',
+      });
+      return;
+    }
+
+    if (currentPerm === 'granted') {
+      setNotificationsEnabled(true);
+      sendBrowserNotification(
+        'Skorburda bildirimleri açık',
+        'Favori maç ve takımlarınızda gol veya maç başlangıcı olduğunda haber vereceğiz.',
+        { tag: 'skorburda-enabled' }
+      );
+      pushToast({
+        id: `notif-on-${Date.now()}`,
+        kind: 'info',
+        title: 'Bildirimler açıldı',
+        body: 'Favori maç ve takımlarınız için gol ve başlangıç anında haber vereceğiz.',
+      });
+      return;
+    }
+
+    const nextPerm = await requestBrowserNotificationPermission();
+    setNotificationPermission(nextPerm);
+    setNotificationsEnabled(true);
+    if (nextPerm === 'granted') {
+      sendBrowserNotification(
+        'Skorburda bildirimleri açık',
+        'Favori maç ve takımlarınızda gol veya maç başlangıcı olduğunda haber vereceğiz.',
+        { tag: 'skorburda-enabled' }
+      );
+      pushToast({
+        id: `notif-granted-${Date.now()}`,
+        kind: 'info',
+        title: 'Tarayıcı bildirimleri açıldı',
+        body: 'Favori maçlarınızda gol ve maç başlangıcı anında bildirim alacaksınız.',
+      });
+    } else {
+      pushToast({
+        id: `notif-fallback-${Date.now()}`,
+        kind: 'warn',
+        title: 'Uygulama içi uyarılar açıldı',
+        body: 'Tarayıcı izni verilmediği için uyarılar ekran içinde gösterilecek.',
+      });
+    }
+  }, [notificationsEnabled, pushToast]);
+
   const checkHealth = useCallback(async () => {
     setCheckingHealth(true);
     try {
@@ -202,16 +359,25 @@ export default function App() {
   }, [checkHealth]);
 
   const loadMatches = useCallback(
-    async (dateIso: string, mode: 'initial' | 'refresh' = 'initial') => {
-      activeRequestRef.current?.abort();
+    async (dateIso: string, mode: 'initial' | 'refresh' | 'poll' = 'initial') => {
+      if (mode === 'poll' && inFlightPollRef.current) {
+        return;
+      }
+      if (mode !== 'poll') {
+        activeRequestRef.current?.abort();
+      }
+
       const controller = new AbortController();
       activeRequestRef.current = controller;
+      inFlightPollRef.current = true;
 
       if (mode === 'initial') setLoadingMatches(true);
       else setIsRefreshing(true);
 
-      setErrorMessage(null);
-      setErrorCode(null);
+      if (mode !== 'poll') {
+        setErrorMessage(null);
+        setErrorCode(null);
+      }
 
       try {
         const res = await fetchMatches(
@@ -226,25 +392,63 @@ export default function App() {
           if (!prev) return null;
           return res.matches.find((m) => m.id === prev.id) ?? prev;
         });
+
+        if (dateIso === todayIso) {
+          if (lastSnapshotDateRef.current !== dateIso) {
+            lastSnapshotDateRef.current = dateIso;
+            prevMatchSnapshotsRef.current = buildMatchSnapshotMap(res.matches);
+          } else {
+            if (prevMatchSnapshotsRef.current.size > 0 && notificationsEnabledRef.current) {
+              const favMatchSet = new Set(favoritesRef.current);
+              const favTeamSet = new Set(favoriteTeamsRef.current.map((t) => t.id));
+              const alerts = detectFavoriteMatchAlerts(
+                prevMatchSnapshotsRef.current,
+                res.matches,
+                favMatchSet,
+                favTeamSet,
+                sentAlertKeysRef.current
+              );
+              for (const alert of alerts) {
+                sendBrowserNotification(alert.title, alert.body, {
+                  tag: alert.id,
+                  icon: alert.match.home.logo,
+                });
+                pushToast({
+                  id: alert.id,
+                  kind: alert.kind,
+                  title: alert.title,
+                  body: alert.body,
+                  match: alert.match,
+                });
+              }
+            }
+            prevMatchSnapshotsRef.current = buildMatchSnapshotMap(res.matches);
+          }
+        }
       } catch (err) {
         if (controller.signal.aborted) return;
-        if (err instanceof ApiRequestError) {
-          setErrorCode(err.code);
-          setErrorMessage(err.message);
-          if (err.code === 'API_KEY_MISSING') {
-            setApiConfigured(false);
+        if (mode !== 'poll') {
+          if (err instanceof ApiRequestError) {
+            setErrorCode(err.code);
+            setErrorMessage(err.message);
+            if (err.code === 'API_KEY_MISSING') {
+              setApiConfigured(false);
+            }
+          } else {
+            setErrorMessage('Maç verileri alınamadı. Lütfen tekrar deneyin.');
           }
-        } else {
-          setErrorMessage('Maç verileri alınamadı. Lütfen tekrar deneyin.');
         }
       } finally {
+        if (activeRequestRef.current === controller) {
+          inFlightPollRef.current = false;
+        }
         if (!controller.signal.aborted) {
           setLoadingMatches(false);
           setIsRefreshing(false);
         }
       }
     },
-    []
+    [todayIso, pushToast]
   );
 
   useEffect(() => {
@@ -252,6 +456,7 @@ export default function App() {
     loadMatches(selectedDate, 'initial');
     return () => {
       activeRequestRef.current?.abort();
+      inFlightPollRef.current = false;
     };
   }, [apiConfigured, selectedDate, loadMatches]);
 
@@ -261,9 +466,18 @@ export default function App() {
     }
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      loadMatches(selectedDate, 'refresh');
+      loadMatches(selectedDate, 'poll');
     }, AUTO_REFRESH_MS);
-    return () => window.clearInterval(timer);
+    const onVisibility = () => {
+      if (!document.hidden) {
+        loadMatches(selectedDate, 'poll');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [apiConfigured, autoRefresh, selectedDate, todayIso, activeTab, loadMatches]);
 
   const normalizedSearch = useMemo(() => normalizeSearchText(searchQuery), [searchQuery]);
@@ -604,6 +818,9 @@ export default function App() {
             isSearching={isSearching}
             autoRefresh={autoRefresh}
             onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
+            notificationsEnabled={notificationsEnabled}
+            notificationPermission={notificationPermission}
+            onToggleNotifications={handleToggleNotifications}
             isDark={isDark}
             onToggleTheme={() => setIsDark((v) => !v)}
             counts={counts}
@@ -1225,6 +1442,12 @@ export default function App() {
           onClose={() => setSelectedTeam(null)}
         />
       )}
+
+      <LiveAlertToasts
+        items={toasts}
+        onDismiss={dismissToast}
+        onSelectMatch={(match) => setSelectedMatch(match)}
+      />
     </div>
   );
 }

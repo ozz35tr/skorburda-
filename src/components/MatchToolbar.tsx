@@ -1,5 +1,6 @@
-import { ChevronLeft, ChevronRight, Moon, Search, Sun, X } from 'lucide-react';
+import { Bell, BellOff, ChevronLeft, ChevronRight, Moon, Search, Sun, X } from 'lucide-react';
 import { getDateStrip, shiftDateIso } from '../lib/dateUtils';
+import type { NotificationPermissionState } from '../lib/notifications';
 import type { MatchFilter } from '../types/football';
 
 interface MatchToolbarProps {
@@ -14,6 +15,9 @@ interface MatchToolbarProps {
   isSearching?: boolean;
   autoRefresh: boolean;
   onToggleAutoRefresh: () => void;
+  notificationsEnabled: boolean;
+  notificationPermission: NotificationPermissionState;
+  onToggleNotifications: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   counts: {
@@ -37,6 +41,9 @@ export function MatchToolbar({
   isSearching = false,
   autoRefresh,
   onToggleAutoRefresh,
+  notificationsEnabled,
+  notificationPermission,
+  onToggleNotifications,
   isDark,
   onToggleTheme,
   counts,
@@ -155,13 +162,13 @@ export function MatchToolbar({
             })}
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
+          <div className="flex items-center gap-2 flex-wrap lg:flex-nowrap">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 onSubmitSearch?.(searchQuery);
               }}
-              className="relative flex items-center flex-1 sm:w-80 sm:flex-none min-w-0 gap-1.5"
+              className="relative flex items-center w-full basis-full sm:basis-auto sm:w-80 sm:flex-none min-w-0 gap-1.5"
               role="search"
             >
               <div className="relative flex-1 min-w-0">
@@ -208,7 +215,30 @@ export function MatchToolbar({
                   : 'border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
               }`}
             >
-              Oto yenile: {autoRefresh ? 'Açık (30s)' : 'Kapalı'}
+              Oto yenile: {autoRefresh ? 'Açık (5s)' : 'Kapalı'}
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleNotifications}
+              aria-pressed={notificationsEnabled}
+              title={
+                notificationPermission === 'denied'
+                  ? 'Tarayıcı bildirim izni engelli; uygulama içi uyarılar aktif edilebilir'
+                  : 'Favori maçlar için gol ve maç başlangıcı bildirimleri'
+              }
+              className={`h-10 px-3 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] ${
+                notificationsEnabled
+                  ? 'border-[#137a4b]/40 bg-[#e6f2ec] text-[#137a4b] dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                  : 'border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+              }`}
+            >
+              {notificationsEnabled ? (
+                <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <BellOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{notificationsEnabled ? 'Bildirim: Açık' : 'Bildirimler'}</span>
             </button>
 
             <button

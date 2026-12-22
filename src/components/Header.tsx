@@ -28,6 +28,10 @@ export function Header({
           href="#skorlar"
           onClick={(e) => {
             e.preventDefault();
+            if (window.matchMedia('(max-width: 767px)').matches) {
+              window.location.reload();
+              return;
+            }
             onSelectTab('scores');
           }}
           className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-neutral-950 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#137a4b] rounded-sm"

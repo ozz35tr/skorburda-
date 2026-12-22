@@ -1057,7 +1057,7 @@ app.get('/api/matches', async (req: Request, res: Response) => {
   }
 
   const today = getTodayDateString(timezone);
-  const ttlMs = dateRaw === today ? 15_000 : 5 * 60_000;
+  const ttlMs = dateRaw === today ? 5_000 : 5 * 60_000;
 
   if (useLfaProvider()) {
     const lfaResult = await callLfaUpstream(
@@ -1087,7 +1087,7 @@ app.get('/api/matches', async (req: Request, res: Response) => {
   const cacheKey = `espn:matches:${compactDate}:${timezone}`;
   const cachedEntry = getCachedEntry(cacheKey);
   const ageMs = cachedEntry ? Date.now() - Date.parse(cachedEntry.fetchedAt) : Infinity;
-  if (cachedEntry && (!forceFresh || ageMs < 5_000)) {
+  if (cachedEntry && (!forceFresh || ageMs < 3_000)) {
     res.json({
       ok: true,
       provider: 'espn-public',
