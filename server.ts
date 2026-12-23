@@ -30,6 +30,13 @@ const __dirname = path.dirname(__filename);
 const LFA_BASE = 'https://live-football-api.com/api/v1';
 const ESPN_SITE_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const ESPN_API_BASE = 'https://site.api.espn.com/apis/v2/sports/soccer';
+const LIVESCORE_API_BASE = 'https://prod-public-api.livescore.com/v1/api/app';
+const LIVESCORE_IMG_BASE = 'https://lsm-static-prod.livescore.com/medium/';
+const TUR_CUP_LEAGUE: LeagueItem = {
+  id: 'tur.cup',
+  name: 'Ziraat Türkiye Kupası',
+  country: 'Türkiye',
+};
 const DEFAULT_TIMEZONE = 'Europe/Istanbul';
 const CACHE_MAX_ENTRIES = 400;
 const REQUEST_TIMEOUT_MS = 12000;
@@ -1014,6 +1021,488 @@ async function callLfaUpstream(
 }
 
 // ============================================================
+// LiveScore Public API — Ziraat Türkiye Kupası (keyless)
+// ============================================================
+
+function parseTurCupId(rawId: string): string | null {
+  const m = rawId.match(/^tur_cup__(\d{4,15})$/);
+  return m ? m[1] : null;
+}
+
+async function fetchLiveScoreJson(url: string, cacheKey: string, ttlMs: number): Promise<unknown> {
+  const cached = getCached(cacheKey);
+  if (cached !== null) return cached;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'User-Agent':
+        'Mozilla/5.0 (compatible; Skorburda/1.0; +https://skorburda.local)',
+    },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`LIVESCORE_${response.status}`);
+  }
+  const json = await response.json();
+  setCached(cacheKey, json, ttlMs);
+  return json;
+}
+
+function parseLiveScoreEsd(
+  esdRaw: unknown,
+  isUtc: boolean
+): { matchDate: string | null; kickoffTime: string | null; kickoffIso: string | null } {
+  const str = asString(esdRaw);
+  if (!str || !/^\d{14}$/.test(str)) {
+    return { matchDate: null, kickoffTime: null, kickoffIso: null };
+  }
+  const y = str.slice(0, 4);
+  const mo = str.slice(4, 6);
+  const d = str.slice(6, 8);
+  const hh = str.slice(8, 10);
+  const mm = str.slice(10, 12);
+  const ss = str.slice(12, 14);
+
+  if (!isUtc) {
+    // /date/soccer/{YYYYMMDD}/3 returns timestamps already in UTC+3 (TSİ)
+    const kickoffIso = `${y}-${mo}-${d}T${hh}:${mm}:${ss}+03:00`;
+    return {
+      matchDate: `${y}-${mo}-${d}`,
+      kickoffTime: `${hh}:${mm}`,
+      kickoffIso,
+    };
+  }
+
+  // /scoreboard/soccer/{Eid} returns UTC timestamps
+  const dt = new Date(`${y}-${mo}-${d}T${hh}:${mm}:${ss}Z`);
+  if (Number.isNaN(dt.getTime())) {
+    return { matchDate: null, kickoffTime: null, kickoffIso: null };
+  }
+  const iso = dt.toISOString();
+  let matchDate = iso.slice(0, 10);
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: DEFAULT_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(dt);
+    const py = parts.find((p) => p.type === 'year')?.value;
+    const pm = parts.find((p) => p.type === 'month')?.value;
+    const pd = parts.find((p) => p.type === 'day')?.value;
+    if (py && pm && pd) matchDate = `${py}-${pm}-${pd}`;
+  } catch {
+    // Keep UTC date fallback
+  }
+  return {
+    matchDate,
+    kickoffTime: formatTimeFromIso(iso, DEFAULT_TIMEZONE),
+    kickoffIso: iso,
+  };
+}
+
+function classifyLiveScoreStatus(
+  epsRaw: unknown,
+  eprRaw: unknown,
+  kickoffTime: string | null
+): { status: MatchStatus; statusText: string; rawStatus: string; minute: string | null } {
+  const eps = (asString(epsRaw) || '').trim();
+  const upper = eps.toUpperCase();
+  const epr = asNumber(eprRaw);
+
+  if (upper === 'HT') {
+    return { status: 'ht', statusText: 'İY', rawStatus: eps, minute: 'İY' };
+  }
+  if (upper === 'FT' || upper === 'FINISHED') {
+    return { status: 'ft', statusText: 'MS', rawStatus: eps, minute: null };
+  }
+  if (upper === 'AET') {
+    return { status: 'ft', statusText: 'UZ', rawStatus: eps, minute: null };
+  }
+  if (upper === 'AP' || upper === 'PEN') {
+    return { status: 'ft', statusText: 'PEN', rawStatus: eps, minute: null };
+  }
+  if (upper.startsWith('POSTP') || upper === 'PPD') {
+    return { status: 'postponed', statusText: 'Ert.', rawStatus: eps, minute: null };
+  }
+  if (upper.startsWith('CANC') || upper === 'ABD' || upper === 'AWARDED') {
+    return { status: 'cancelled', statusText: 'İpt.', rawStatus: eps, minute: null };
+  }
+  if (upper === 'NS' || upper === '' || upper === 'TBD') {
+    return {
+      status: 'upcoming',
+      statusText: kickoffTime || '--:--',
+      rawStatus: eps || 'NS',
+      minute: null,
+    };
+  }
+  if (/^\d{1,3}(\+\d{1,2})?'?$/.test(eps) || epr === 1) {
+    const cleanMin = eps.includes("'") ? eps : /^\d/.test(eps) ? `${eps}'` : 'CANLI';
+    return { status: 'live', statusText: cleanMin, rawStatus: eps, minute: cleanMin };
+  }
+  if (epr === 2) {
+    return { status: 'ft', statusText: 'MS', rawStatus: eps, minute: null };
+  }
+  return {
+    status: 'upcoming',
+    statusText: kickoffTime || eps || '--:--',
+    rawStatus: eps,
+    minute: null,
+  };
+}
+
+function buildLiveScoreLogo(imgRaw: unknown): string | undefined {
+  const img = asString(imgRaw);
+  if (!img) return undefined;
+  const cleaned = img.replace(/^\/+/, '');
+  return safeHttpUrl(`${LIVESCORE_IMG_BASE}${cleaned}`);
+}
+
+function translateTurCupRound(stageName: string | undefined): string {
+  if (!stageName) return 'Ziraat Türkiye Kupası';
+  const lower = stageName.toLowerCase();
+  if (lower.includes('qualification')) return 'Eleme Turu';
+  if (lower.includes('round of 16')) return 'Son 16 Turu';
+  if (lower.includes('quarter')) return 'Çeyrek Final';
+  if (lower.includes('semi')) return 'Yarı Final';
+  if (lower.includes('final')) return 'Final';
+  if (lower.includes('group')) {
+    const grp = stageName.match(/group\s+([a-z0-9]+)/i);
+    return grp ? `Grup ${grp[1].toUpperCase()}` : 'Grup Aşaması';
+  }
+  return stageName.replace(/turkiye cup:?\s*/i, '').trim() || 'Eleme Turu';
+}
+
+function normalizeLiveScoreCupEvent(
+  evRaw: unknown,
+  stageRaw: Record<string, unknown> | null,
+  isUtc: boolean
+): MatchSummary | null {
+  const ev = asRecord(evRaw);
+  if (!ev) return null;
+  const eid = asString(ev.Eid);
+  if (!eid || !/^\d{4,15}$/.test(eid)) return null;
+
+  const t1 = asRecord(asArray(ev.T1)[0]);
+  const t2 = asRecord(asArray(ev.T2)[0]);
+  const homeName = asString(t1?.Nm);
+  const awayName = asString(t2?.Nm);
+  if (!homeName || !awayName) return null;
+
+  const homeRawId = asString(t1?.ID) || '';
+  const awayRawId = asString(t2?.ID) || '';
+
+  const timeInfo = parseLiveScoreEsd(ev.Esd, isUtc);
+  const statusInfo = classifyLiveScoreStatus(ev.Eps, ev.Epr, timeInfo.kickoffTime);
+
+  const isPre = statusInfo.status === 'upcoming' || statusInfo.status === 'postponed' || statusInfo.status === 'cancelled';
+  const homeScore = isPre ? null : asNumber(ev.Tr1);
+  const awayScore = isPre ? null : asNumber(ev.Tr2);
+  const htHome = isPre ? null : asNumber(ev.Trh1);
+  const htAway = isPre ? null : asNumber(ev.Trh2);
+
+  return {
+    id: `tur_cup__${eid}`,
+    leagueId: TUR_CUP_LEAGUE.id,
+    leagueName: TUR_CUP_LEAGUE.name,
+    leagueCountry: TUR_CUP_LEAGUE.country,
+    round: translateTurCupRound(asString(stageRaw?.Snm)),
+    status: statusInfo.status,
+    statusText: statusInfo.statusText,
+    rawStatus: statusInfo.rawStatus,
+    minute: statusInfo.minute,
+    kickoffTime: timeInfo.kickoffTime,
+    kickoffIso: timeInfo.kickoffIso,
+    matchDate: timeInfo.matchDate,
+    venue: null,
+    home: {
+      id: homeRawId ? `ls_${homeRawId}` : '',
+      name: homeName,
+      logo: buildLiveScoreLogo(t1?.Img),
+    },
+    away: {
+      id: awayRawId ? `ls_${awayRawId}` : '',
+      name: awayName,
+      logo: buildLiveScoreLogo(t2?.Img),
+    },
+    score: {
+      home: homeScore,
+      away: awayScore,
+      htHome,
+      htAway,
+    },
+  };
+}
+
+async function fetchTurkishCupMatches(
+  compactDate: string,
+  ttlMs: number,
+  forceFresh = false
+): Promise<MatchSummary[]> {
+  const url = `${LIVESCORE_API_BASE}/date/soccer/${compactDate}/3?MD=1&countryCode=TR`;
+  const cacheKey = `ls:turcup:${compactDate}`;
+  if (forceFresh) cache.delete(cacheKey);
+  const json = await fetchLiveScoreJson(url, cacheKey, ttlMs);
+  const root = asRecord(json);
+  const out: MatchSummary[] = [];
+
+  for (const stageItem of asArray(root?.Stages)) {
+    const stage = asRecord(stageItem);
+    if (!stage) continue;
+    const ccd = (asString(stage.Ccd) || '').toLowerCase();
+    const label = `${asString(stage.Snm) || ''} ${asString(stage.Scd) || ''}`.toLowerCase();
+    if (ccd !== 'turkey' || !/(cup|kupa)/.test(label)) continue;
+    for (const ev of asArray(stage.Events)) {
+      const m = normalizeLiveScoreCupEvent(ev, stage, false);
+      if (m) out.push(m);
+    }
+  }
+  return out;
+}
+
+function formatLiveScoreMinute(inc: Record<string, unknown>): string {
+  const min = asNumber(inc.Min);
+  const minEx = asNumber(inc.MinEx);
+  if (min === null) return '';
+  if (minEx !== null && minEx > 0) return `${min}+${minEx}'`;
+  return `${min}'`;
+}
+
+function mapLiveScoreIncidentType(it: number | null): MatchEventType | null {
+  switch (it) {
+    case 36:
+      return 'goal';
+    case 37:
+      return 'penalty';
+    case 38:
+    case 40:
+      return 'missed_penalty';
+    case 39:
+      return 'own_goal';
+    case 43:
+      return 'yellow';
+    case 44:
+      return 'yellow_red';
+    case 45:
+      return 'red';
+    default:
+      return null;
+  }
+}
+
+function parseLiveScoreIncidents(
+  incidentsPayload: unknown,
+  scoreboardPayload: unknown
+): MatchEvent[] {
+  const incRoot = asRecord(incidentsPayload);
+  const sbRoot = asRecord(scoreboardPayload);
+  const rawIncs = asRecord(incRoot?.Incs) ?? asRecord(sbRoot?.['Incs-s']);
+  if (!rawIncs) return [];
+
+  const events: MatchEvent[] = [];
+  const halfKeys = Object.keys(rawIncs).sort((a, b) => Number(a) - Number(b));
+
+  for (const halfKey of halfKeys) {
+    const items = asArray(rawIncs[halfKey]);
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = asRecord(items[idx]);
+      if (!item) continue;
+      const sideNum = asNumber(item.Nm);
+      const side: 'home' | 'away' | 'neutral' =
+        sideNum === 1 ? 'home' : sideNum === 2 ? 'away' : 'neutral';
+
+      const nested = asArray(item.Incs);
+      if (nested.length > 0) {
+        let primaryEvent: MatchEvent | null = null;
+        let assistName: string | undefined;
+        for (const subRaw of nested) {
+          const sub = asRecord(subRaw);
+          if (!sub) continue;
+          const itCode = asNumber(sub.IT);
+          const pName =
+            asString(sub.Pn) ||
+            [asString(sub.Fn), asString(sub.Ln)].filter(Boolean).join(' ') ||
+            'Oyuncu';
+          if (itCode === 63) {
+            assistName = pName;
+            continue;
+          }
+          const mappedType = mapLiveScoreIncidentType(itCode);
+          if (!mappedType) continue;
+          const subSideNum = asNumber(sub.Nm);
+          const subSide: 'home' | 'away' | 'neutral' =
+            subSideNum === 1 ? 'home' : subSideNum === 2 ? 'away' : side;
+          primaryEvent = {
+            id: `ls-${halfKey}-${idx}-${itCode}`,
+            minute: formatLiveScoreMinute(sub) || formatLiveScoreMinute(item),
+            side: subSide,
+            type: mappedType,
+            player: pName,
+          };
+        }
+        if (primaryEvent) {
+          if (assistName) primaryEvent.assist = assistName;
+          events.push(primaryEvent);
+        }
+        continue;
+      }
+
+      const itCode = asNumber(item.IT);
+      const mappedType = mapLiveScoreIncidentType(itCode);
+      if (!mappedType) continue;
+      const pName =
+        asString(item.Pn) ||
+        [asString(item.Fn), asString(item.Ln)].filter(Boolean).join(' ') ||
+        'Oyuncu';
+      events.push({
+        id: `ls-${halfKey}-${idx}-${itCode}`,
+        minute: formatLiveScoreMinute(item),
+        side,
+        type: mappedType,
+        player: pName,
+      });
+    }
+  }
+
+  return events;
+}
+
+function mapLiveScorePosition(posRaw: string | undefined): string | undefined {
+  if (!posRaw) return undefined;
+  const p = posRaw.toLowerCase();
+  if (p.includes('goal')) return 'KL';
+  if (p.includes('defend')) return 'DF';
+  if (p.includes('midfield')) return 'OS';
+  if (p.includes('forward') || p.includes('attack') || p.includes('strik')) return 'FV';
+  if (p === 'substitute') return undefined;
+  return posRaw.slice(0, 3).toUpperCase();
+}
+
+function parseLiveScoreLineups(
+  lineupsPayload: unknown,
+  scoreboardPayload: unknown
+): { home: TeamLineup | null; away: TeamLineup | null } {
+  const luRoot = asRecord(lineupsPayload);
+  const sbRoot = asRecord(scoreboardPayload);
+  const luArr = asArray(luRoot?.Lu);
+  if (luArr.length === 0) return { home: null, away: null };
+
+  const homeName = asString(asRecord(asArray(sbRoot?.T1)[0])?.Nm) || 'Ev Sahibi';
+  const awayName = asString(asRecord(asArray(sbRoot?.T2)[0])?.Nm) || 'Deplasman';
+
+  const buildSide = (entryRaw: unknown, fallbackName: string): TeamLineup | null => {
+    const entry = asRecord(entryRaw);
+    if (!entry) return null;
+    const foArr = asArray(entry.Fo)
+      .map((n) => asNumber(n))
+      .filter((n): n is number => n !== null);
+    const formation = foArr.length > 0 ? foArr.join('-') : undefined;
+
+    const starting: LineupPlayer[] = [];
+    const substitutes: LineupPlayer[] = [];
+    for (const pRaw of asArray(entry.Ps)) {
+      const p = asRecord(pRaw);
+      if (!p) continue;
+      const name =
+        [asString(p.Fn), asString(p.Ln)].filter(Boolean).join(' ') ||
+        asString(p.Snm) ||
+        asString(p.Pn);
+      if (!name) continue;
+      const pon = asString(p.Pon);
+      const isStarter = Boolean(asString(p.Fp)) && pon?.toLowerCase() !== 'substitute';
+      const player: LineupPlayer = {
+        id: asString(p.Pid ?? p.Aid),
+        name,
+        number: asString(p.Snu),
+        position: mapLiveScorePosition(pon),
+        grid: asString(p.Fp),
+      };
+      if (isStarter) {
+        starting.push(player);
+      } else {
+        substitutes.push(player);
+      }
+    }
+    if (starting.length === 0 && substitutes.length === 0) return null;
+    return { name: fallbackName, formation, starting, substitutes };
+  };
+
+  let home: TeamLineup | null = null;
+  let away: TeamLineup | null = null;
+  for (const item of luArr) {
+    const rec = asRecord(item);
+    const tnb = asNumber(rec?.Tnb);
+    if (tnb === 1) home = buildSide(rec, homeName);
+    else if (tnb === 2) away = buildSide(rec, awayName);
+  }
+  return { home, away };
+}
+
+async function handleTurCupDetails(eventId: string) {
+  const [sbRes, incRes, infoRes] = await Promise.allSettled([
+    fetchLiveScoreJson(
+      `${LIVESCORE_API_BASE}/scoreboard/soccer/${eventId}?locale=tr`,
+      `ls:sb:${eventId}`,
+      15_000
+    ),
+    fetchLiveScoreJson(
+      `${LIVESCORE_API_BASE}/incidents/soccer/${eventId}?locale=tr`,
+      `ls:inc:${eventId}`,
+      15_000
+    ),
+    fetchLiveScoreJson(
+      `${LIVESCORE_API_BASE}/info/soccer/${eventId}`,
+      `ls:info:${eventId}`,
+      10 * 60_000
+    ),
+  ]);
+
+  if (sbRes.status !== 'fulfilled') {
+    throw sbRes.reason;
+  }
+
+  const sb = asRecord(sbRes.value);
+  const incData = incRes.status === 'fulfilled' ? incRes.value : null;
+  const infoData = infoRes.status === 'fulfilled' ? asRecord(infoRes.value) : null;
+
+  const match = normalizeLiveScoreCupEvent(sb, asRecord(sb?.Stg), true);
+  const events = parseLiveScoreIncidents(incData, sb);
+
+  const refs = asArray(infoData?.Refs);
+  const refName = refs.length > 0 ? asString(asRecord(refs[0])?.Nm) || null : null;
+
+  return {
+    match,
+    events,
+    stats: [] as MatchStat[],
+    referee: refName,
+    venue: null as string | null,
+    attendance: null as string | null,
+  };
+}
+
+async function handleTurCupLineups(eventId: string) {
+  const [luRes, sbRes] = await Promise.allSettled([
+    fetchLiveScoreJson(
+      `${LIVESCORE_API_BASE}/lineups/soccer/${eventId}`,
+      `ls:lu:${eventId}`,
+      60_000
+    ),
+    fetchLiveScoreJson(
+      `${LIVESCORE_API_BASE}/scoreboard/soccer/${eventId}?locale=tr`,
+      `ls:sb:${eventId}`,
+      15_000
+    ),
+  ]);
+  if (luRes.status !== 'fulfilled') {
+    return { home: null, away: null };
+  }
+  const sbData = sbRes.status === 'fulfilled' ? sbRes.value : null;
+  return parseLiveScoreLineups(luRes.value, sbData);
+}
+
+// ============================================================
 // Express Application
 // ============================================================
 
@@ -1100,32 +1589,41 @@ app.get('/api/matches', async (req: Request, res: Response) => {
     return;
   }
 
-  const settled = await Promise.allSettled(
-    ESPN_LEAGUES.map(async (lg) => {
-      const url = `${ESPN_SITE_BASE}/${lg.slug}/scoreboard?dates=${compactDate}`;
-      const sbKey = `espn:sb:${lg.slug}:${compactDate}`;
-      if (forceFresh) cache.delete(sbKey);
-      const json = await fetchEspnJson(url, sbKey, ttlMs);
-      const root = asRecord(json);
-      const leagueLogo = safeHttpUrl(
-        asRecord(asArray(asRecord(asArray(root?.leagues)[0])?.logos)[0])?.href
-      );
-      const out: MatchSummary[] = [];
-      for (const ev of asArray(root?.events)) {
-        const m = normalizeEspnEvent(ev, lg, leagueLogo, timezone);
-        if (m) out.push(m);
-      }
-      return out;
-    })
-  );
+  const [espnSettled, turCupResult] = await Promise.all([
+    Promise.allSettled(
+      ESPN_LEAGUES.map(async (lg) => {
+        const url = `${ESPN_SITE_BASE}/${lg.slug}/scoreboard?dates=${compactDate}`;
+        const sbKey = `espn:sb:${lg.slug}:${compactDate}`;
+        if (forceFresh) cache.delete(sbKey);
+        const json = await fetchEspnJson(url, sbKey, ttlMs);
+        const root = asRecord(json);
+        const leagueLogo = safeHttpUrl(
+          asRecord(asArray(asRecord(asArray(root?.leagues)[0])?.logos)[0])?.href
+        );
+        const out: MatchSummary[] = [];
+        for (const ev of asArray(root?.events)) {
+          const m = normalizeEspnEvent(ev, lg, leagueLogo, timezone);
+          if (m) out.push(m);
+        }
+        return out;
+      })
+    ),
+    fetchTurkishCupMatches(compactDate, ttlMs, forceFresh)
+      .then((list) => ({ ok: true as const, list }))
+      .catch(() => ({ ok: false as const, list: [] as MatchSummary[] })),
+  ]);
 
   const matches: MatchSummary[] = [];
   let succeeded = 0;
-  for (const r of settled) {
+  for (const r of espnSettled) {
     if (r.status === 'fulfilled') {
       succeeded++;
       matches.push(...r.value);
     }
+  }
+  if (turCupResult.ok) {
+    succeeded++;
+    matches.push(...turCupResult.list);
   }
 
   if (succeeded === 0) {
@@ -1188,13 +1686,20 @@ app.get('/api/search', async (req: Request, res: Response) => {
     return;
   }
 
-  const matchingLeagues: LeagueItem[] = ESPN_LEAGUES.filter((l) =>
-    normalizeSearchStr(`${l.name} ${l.country}`).includes(qNorm)
-  ).map((l) => ({
-    id: l.slug,
-    name: l.name,
-    country: l.country,
-  }));
+  const matchingLeagues: LeagueItem[] = [
+    ...ESPN_LEAGUES.map((l) => ({
+      id: l.slug,
+      name: l.name,
+      country: l.country,
+    })),
+    TUR_CUP_LEAGUE,
+  ].filter((l) => {
+    const searchable =
+      l.id === TUR_CUP_LEAGUE.id
+        ? `${l.name} ${l.country || ''} ztk turkiye kupasi kupa`
+        : `${l.name} ${l.country || ''}`;
+    return normalizeSearchStr(searchable).includes(qNorm);
+  });
 
   const today = getTodayDateString(DEFAULT_TIMEZONE);
   const windowCacheKey = `espn:searchwindow:${today}`;
@@ -1209,6 +1714,9 @@ app.get('/api/search', async (req: Request, res: Response) => {
       const dateIso = shiftIsoDate(today, offset);
       const compactDate = dateIso.replace(/-/g, '');
       const ttlMs = offset === 0 ? 30_000 : 10 * 60_000;
+      jobs.push(
+        fetchTurkishCupMatches(compactDate, ttlMs, false).catch(() => [])
+      );
       for (const lg of searchLeagues) {
         const url = `${ESPN_SITE_BASE}/${lg.slug}/scoreboard?dates=${compactDate}`;
         const sbKey = `espn:sb:${lg.slug}:${compactDate}`;
@@ -1762,16 +2270,24 @@ app.get('/api/leagues', async (_req: Request, res: Response) => {
     }
   }
 
+  const leaguesList: LeagueItem[] = [];
+  for (const l of ESPN_LEAGUES) {
+    leaguesList.push({
+      id: l.slug,
+      name: l.name,
+      country: l.country,
+    });
+    if (l.slug === 'tur.2') {
+      leaguesList.push(TUR_CUP_LEAGUE);
+    }
+  }
+
   res.json({
     ok: true,
     provider: 'espn-public',
     fetchedAt: new Date().toISOString(),
     creditsRemaining: null,
-    leagues: ESPN_LEAGUES.map((l) => ({
-      id: l.slug,
-      name: l.name,
-      country: l.country,
-    })),
+    leagues: leaguesList,
   });
 });
 
@@ -1782,6 +2298,19 @@ app.get('/api/standings', async (req: Request, res: Response) => {
       ok: false,
       code: 'INVALID_PARAM',
       message: 'Geçerli bir lig kimliği gerekli.',
+    });
+    return;
+  }
+
+  if (leagueId === TUR_CUP_LEAGUE.id) {
+    res.json({
+      ok: true,
+      leagueId: TUR_CUP_LEAGUE.id,
+      leagueName: TUR_CUP_LEAGUE.name,
+      season: '2026-27 Eleme Turu',
+      rows: [],
+      creditsRemaining: null,
+      fetchedAt: new Date().toISOString(),
     });
     return;
   }
@@ -1892,6 +2421,37 @@ app.get('/api/match/:matchId/details', async (req: Request, res: Response) => {
     return;
   }
 
+  const turCupEventId = parseTurCupId(matchId);
+  if (turCupEventId) {
+    try {
+      const details = await handleTurCupDetails(turCupEventId);
+      if (!details.match) {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: 'Maç bulunamadı.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        matchId,
+        match: details.match,
+        events: details.events,
+        stats: details.stats,
+        referee: details.referee,
+        venue: details.venue,
+        attendance: details.attendance,
+        creditsRemaining: null,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    } catch {
+      res.status(502).json({
+        ok: false,
+        code: 'UPSTREAM_ERROR',
+        message: 'Maç detayları şu anda alınamıyor.',
+      });
+      return;
+    }
+  }
+
   if (matchId.includes('__')) {
     try {
       const summary = await handleEspnSummary(matchId);
@@ -1961,6 +2521,29 @@ app.get('/api/match/:matchId/lineups', async (req: Request, res: Response) => {
     return;
   }
 
+  const turCupEventId = parseTurCupId(matchId);
+  if (turCupEventId) {
+    try {
+      const lineups = await handleTurCupLineups(turCupEventId);
+      res.json({
+        ok: true,
+        matchId,
+        home: lineups.home,
+        away: lineups.away,
+        creditsRemaining: null,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    } catch {
+      res.status(502).json({
+        ok: false,
+        code: 'UPSTREAM_ERROR',
+        message: 'Kadrolar şu anda alınamıyor.',
+      });
+      return;
+    }
+  }
+
   if (matchId.includes('__')) {
     try {
       const summary = await handleEspnSummary(matchId);
@@ -2016,6 +2599,20 @@ app.get('/api/match/:matchId/h2h', async (req: Request, res: Response) => {
   const matchId = req.params.matchId || '';
   if (!isValidId(matchId)) {
     res.status(400).json({ ok: false, code: 'INVALID_PARAM', message: 'Geçerli bir maç kimliği gerekli.' });
+    return;
+  }
+
+  const turCupEventId = parseTurCupId(matchId);
+  if (turCupEventId) {
+    res.json({
+      ok: true,
+      matchId,
+      summary: { homeWins: 0, draws: 0, awayWins: 0, total: 0 },
+      matches: [],
+      teamForms: [],
+      creditsRemaining: null,
+      fetchedAt: new Date().toISOString(),
+    });
     return;
   }
 

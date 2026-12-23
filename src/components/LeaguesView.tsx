@@ -12,6 +12,7 @@ const PRIORITY_KEYWORDS = [
   'süper lig',
   'super lig',
   '1. lig',
+  'türkiye kupası',
   'champions league',
   'europa league',
   'conference league',
@@ -264,12 +265,23 @@ export function LeaguesView({
                 {standingsError}
               </div>
             ) : standings ? (
-              <StandingsTable
-                rows={standings.rows}
-                onSelectTeam={onSelectTeam}
-                favoriteTeamIds={favoriteTeamIds}
-                onToggleFavoriteTeam={onToggleFavoriteTeam}
-              />
+              standings.leagueId === 'tur.cup' && standings.rows.length === 0 ? (
+                <div className="p-8 text-center space-y-1.5">
+                  <p className="text-sm font-medium text-neutral-800 dark:text-neutral-200">
+                    Ziraat Türkiye Kupası eleme usulü oynanmaktadır.
+                  </p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    Tek maçlı eleme turlarında puan tablosu bulunmamaktadır. Güncel kupa maçlarını Skorlar sekmesinden canlı takip edebilirsiniz.
+                  </p>
+                </div>
+              ) : (
+                <StandingsTable
+                  rows={standings.rows}
+                  onSelectTeam={onSelectTeam}
+                  favoriteTeamIds={favoriteTeamIds}
+                  onToggleFavoriteTeam={onToggleFavoriteTeam}
+                />
+              )
             ) : null}
           </div>
         </div>
