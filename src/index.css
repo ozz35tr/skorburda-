@@ -55,6 +55,54 @@
   scrollbar-width: none;
 }
 
+/* Native iOS & Android PWA behavior — scoped strictly to mobile touch devices so desktop mouse wheel & zoom stay untouched */
+@media (hover: none) and (pointer: coarse) {
+  html,
+  body {
+    touch-action: pan-x pan-y;
+    overscroll-behavior-y: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  header,
+  nav,
+  button,
+  a {
+    -webkit-touch-callout: none;
+  }
+
+  header,
+  nav,
+  button {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Prevents iOS Safari auto-zooming when focusing inputs */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+html.is-mobile-touch,
+html.is-mobile-touch body {
+  touch-action: pan-x pan-y;
+  overscroll-behavior-y: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.is-mobile-touch input,
+html.is-mobile-touch select,
+html.is-mobile-touch textarea {
+  font-size: 16px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -8,6 +8,7 @@ import type { ToastAlertItem } from './components/LiveAlertToasts';
 import { MatchDetailPanel } from './components/MatchDetailPanel';
 import { MatchRow } from './components/MatchRow';
 import { MatchToolbar } from './components/MatchToolbar';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { SetupState } from './components/SetupState';
 import { TeamFixturesModal } from './components/TeamFixturesModal';
 import { TeamLogo } from './components/TeamLogo';
@@ -1402,7 +1403,7 @@ export default function App() {
                     onClick={() => setSelectedMatch(null)}
                   >
                     <div
-                      className="w-full max-w-lg max-h-[88vh] bg-white dark:bg-[#11161b] rounded-t-xl sm:rounded-lg overflow-hidden shadow-2xl"
+                      className="w-full max-w-lg max-h-[88dvh] bg-white dark:bg-[#11161b] rounded-t-xl sm:rounded-lg overflow-hidden shadow-2xl pb-[env(safe-area-inset-bottom)]"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <MatchDetailPanel
@@ -1448,6 +1449,8 @@ export default function App() {
         onDismiss={dismissToast}
         onSelectMatch={(match) => setSelectedMatch(match)}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }
